@@ -44,8 +44,23 @@ import { buildDispatchFilter, DISPATCH_FILTER_FIELDS } from "@/server/admin/disp
  * `admin-dispatch-index-usage.test.ts`; this file pins what the builder emits.
  */
 
-/** The three closed statuses the case table uses (contract §9.5). */
-const STATUS_VALUES = ["queued", "sent", "delivered", "failed", "skipped", "bounced"] as const;
+/**
+ * The seven closed statuses of contract §9.5, `deferred` included.
+ *
+ * `deferred` is the seventh member and the one the ledger writes on the
+ * quiet-hours path (`fan-out.ts`), so a "closed set" of six is factually false:
+ * a builder that refuses it cannot answer `status=deferred`, and the list
+ * endpoint already returns such a row (ADR-1012).
+ */
+const STATUS_VALUES = [
+  "queued",
+  "sent",
+  "delivered",
+  "failed",
+  "skipped",
+  "bounced",
+  "deferred",
+] as const;
 
 /**
  * Run the builder and read the refusal it threw.
@@ -201,11 +216,14 @@ describe("the admin dispatch filter builder (§9.5, schema §19.5)", () => {
     ).toEqual({ code: "validation_failed", fields: ["status"] });
   });
 
-  it("accepts every status the ledger stores", () => {
-    const statuses = STATUS_VALUES.map(
-      (status) => buildDispatchFilter(new URLSearchParams({ status })).status
+  it("accepts and emits every status the ledger stores, deferred included", () => {
+    const filters = STATUS_VALUES.map((status) =>
+      buildDispatchFilter(new URLSearchParams({ status }))
     );
 
-    expect(statuses).toEqual([...STATUS_VALUES]);
+    // Accept **and** emit: the builder answers one `status` equality per closed
+    // value, so a member the set carries but the builder refuses (or drops)
+    // fails here rather than at the caller's 422.
+    expect(filters).toEqual(STATUS_VALUES.map((status) => ({ status })));
   });
 });

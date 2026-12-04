@@ -33,11 +33,16 @@ import { makeDispatchRow } from "../factories/dispatch-row";
  *
  * ```json
  * { "data": [ { "id", "userId", "eventId", "typeKey", "channelGroup", "channel",
- *               "status", "skipReason", "contactHashPrefix", "templateVersion",
+ *               "status", "skipReason", "until", "contactHashPrefix", "templateVersion",
  *               "dedupeKey", "providerRef", "attempts", "lastError", "queuedAt",
  *               "sentAt", "deliveredAt", "failedAt", "notificationId" } ],
  *   "page": { "nextCursor": null, "hasMore": false, "limit": 40 } }
  * ```
+ *
+ * `until` is an ISO-8601 instant or `null`, non-null only on a `status:
+ * "deferred"` row — the quiet-hours window end the release sweep may re-send it
+ * after (ADR-0120, ADR-1012). `status` is the seven-value closed set of §9.5,
+ * `deferred` included.
  *
  * newest-first on `queuedAt`, paged with the shared `?limit=`/`?cursor=` codec
  * (§0.8). `id`/`userId`/`eventId`/`notificationId` are 24-hex strings (or
@@ -49,10 +54,14 @@ import { makeDispatchRow } from "../factories/dispatch-row";
  *
  * ```json
  * { "from": "<ISO>", "to": "<ISO>", "groupBy": "typeKey", "total": 7,
- *   "counts": { "queued", "sent", "delivered", "failed", "skipped", "bounced" },
+ *   "counts": { "queued", "sent", "delivered", "failed", "skipped", "bounced", "deferred" },
  *   "rates":  { "sent", "delivered", "bounce", "skip" },
  *   "buckets": [ { "key", "total", "counts": {...}, "rates": {...} } ] }
  * ```
+ *
+ * `counts` carries one key per §9.5 status, `deferred` included, and a
+ * `deferred` row sits in the denominator exactly like `queued` and `failed` —
+ * it is an attempt not yet made, never a send (ADR-1012).
  *
  * `from`/`to` echo the query values; `buckets` are sorted by `key` ascending and
  * carry the same `counts`/`rates` shape per group. `groupBy` defaults to
@@ -79,6 +88,7 @@ interface DispatchListBody {
     readonly channel: string;
     readonly status: string;
     readonly skipReason: string | null;
+    readonly until: string | null;
     readonly contactHashPrefix: string | null;
     readonly templateVersion: number | null;
     readonly dedupeKey: string | null;
@@ -239,6 +249,9 @@ describe("GET /admin/notification-dispatches — the support ledger view (§9.5)
       channel: "sms",
       status: "skipped",
       skipReason: "no_verified_contact",
+      // `until` is the deferral's own field: a skipped row carries `null`, and
+      // the field is published on every row so a reader never guesses its shape.
+      until: null,
       attempts: 0,
       providerRef: null,
       sentAt: null,
@@ -411,6 +424,72 @@ describe("GET /admin/notification-dispatches — the support ledger view (§9.5)
   });
 });
 
+describe("a deferred dispatch — the ledger's quiet-hours scheduling state (§9.5)", () => {
+  /** The quiet-hours window end the release sweep may re-send after. */
+  const UNTIL = new Date("2026-12-01T09:00:00.000Z");
+
+  it("I7: serves a deferred row by status=deferred with its until and a null skipReason", async () => {
+    const recipient = new ObjectId();
+    const deferred = await seedDispatch({
+      userId: recipient,
+      typeKey: "collab.invite.sent",
+      status: "deferred",
+      skipReason: null,
+      until: UNTIL,
+    });
+    await seedDispatch({ userId: recipient, typeKey: "account.welcome", status: "sent" });
+
+    // The filter is the whole point: a `deferred` row that the list returns but
+    // the filter refuses leaves support with no query that reaches it.
+    const filtered = await list(`userId=${recipient.toHexString()}&status=deferred`);
+    const filteredBody = await bodyOf<DispatchListBody>(filtered);
+
+    expect(filtered.status).toBe(200);
+    expectContractResponse(filtered, filteredBody);
+    expect(filteredBody.data.map((row) => row.id)).toEqual([deferred.toHexString()]);
+    expect(filteredBody.data[0]).toMatchObject({
+      status: "deferred",
+      skipReason: null,
+      until: UNTIL.toISOString(),
+    });
+
+    // And the same row is answerable without a filter — the unfiltered read must
+    // stay `200`, not become a `422` because the ledger holds a seventh status.
+    const unfiltered = await list(`userId=${recipient.toHexString()}`);
+    const unfilteredBody = await bodyOf<DispatchListBody>(unfiltered);
+    const served = unfilteredBody.data.find((row) => row.id === deferred.toHexString());
+
+    expect(unfiltered.status).toBe(200);
+    expectContractResponse(unfiltered, unfilteredBody);
+    expect(served?.status).toBe("deferred");
+    expect(served?.skipReason).toBeNull();
+    expect(served?.until).toBe(UNTIL.toISOString());
+  });
+
+  it("I7: counts a deferred row as deferred and in the rate denominator, never as a send", async () => {
+    const window = { queuedAt: new Date("2026-12-01T12:00:00.000Z") };
+    await seedDispatch({ ...window, typeKey: "collab.invite.sent", status: "sent" });
+    await seedDispatch({
+      ...window,
+      typeKey: "collab.invite.sent",
+      status: "deferred",
+      skipReason: null,
+      until: UNTIL,
+    });
+
+    const response = await summary(`from=${FROM_ISO}&to=${TO_ISO}&groupBy=typeKey`);
+    const body = await bodyOf<DispatchSummaryBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.total).toBe(2);
+    expect(body.counts.sent).toBe(1);
+    expect(body.counts.deferred).toBe(1);
+    // 1 of 2 attempts, not 1 of 1: a deferral is an attempt not yet made.
+    expect(body.rates.sent).toBe(0.5);
+  });
+});
+
 describe("GET /admin/notification-dispatches/summary — deliverability rates (§9.5)", () => {
   beforeEach(async () => {
     const window = { queuedAt: new Date("2026-12-01T12:00:00.000Z") };
@@ -450,19 +529,35 @@ describe("GET /admin/notification-dispatches/summary — deliverability rates (�
       to: TO_ISO,
       groupBy: "typeKey",
       total: 7,
-      counts: { queued: 0, sent: 3, delivered: 0, failed: 2, skipped: 1, bounced: 1 },
+      counts: { queued: 0, sent: 3, delivered: 0, failed: 2, skipped: 1, bounced: 1, deferred: 0 },
       rates: { sent: 0.4286, delivered: 0, bounce: 0.1429, skip: 0.1429 },
       buckets: [
         {
           key: "attendee.matches.new",
           total: 5,
-          counts: { queued: 0, sent: 3, delivered: 0, failed: 0, skipped: 1, bounced: 1 },
+          counts: {
+            queued: 0,
+            sent: 3,
+            delivered: 0,
+            failed: 0,
+            skipped: 1,
+            bounced: 1,
+            deferred: 0,
+          },
           rates: { sent: 0.6, delivered: 0, bounce: 0.2, skip: 0.2 },
         },
         {
           key: "collab.invite.sent",
           total: 2,
-          counts: { queued: 0, sent: 0, delivered: 0, failed: 2, skipped: 0, bounced: 0 },
+          counts: {
+            queued: 0,
+            sent: 0,
+            delivered: 0,
+            failed: 2,
+            skipped: 0,
+            bounced: 0,
+            deferred: 0,
+          },
           rates: { sent: 0, delivered: 0, bounce: 0, skip: 0 },
         },
       ],
@@ -492,7 +587,15 @@ describe("GET /admin/notification-dispatches/summary — deliverability rates (�
       {
         key: "no_verified_contact",
         total: 1,
-        counts: { queued: 0, sent: 0, delivered: 0, failed: 0, skipped: 1, bounced: 0 },
+        counts: {
+          queued: 0,
+          sent: 0,
+          delivered: 0,
+          failed: 0,
+          skipped: 1,
+          bounced: 0,
+          deferred: 0,
+        },
         rates: { sent: 0, delivered: 0, bounce: 0, skip: 1 },
       },
     ]);
@@ -521,7 +624,15 @@ describe("GET /admin/notification-dispatches/summary — deliverability rates (�
       to: emptyTo,
       groupBy: "typeKey",
       total: 0,
-      counts: { queued: 0, sent: 0, delivered: 0, failed: 0, skipped: 0, bounced: 0 },
+      counts: {
+        queued: 0,
+        sent: 0,
+        delivered: 0,
+        failed: 0,
+        skipped: 0,
+        bounced: 0,
+        deferred: 0,
+      },
       rates: { sent: 0, delivered: 0, bounce: 0, skip: 0 },
       buckets: [],
     });
