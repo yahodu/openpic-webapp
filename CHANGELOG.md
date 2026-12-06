@@ -1,3 +1,9 @@
+## [1.105.0](https://github.com/yahodu/openpic-webapp/compare/v1.104.0...v1.105.0) (2026-12-06)
+
+### Features
+
+- **admin:** OP-150 DSR queue and counted execution ([#1085](https://github.com/yahodu/openpic-webapp/issues/1085)) ([c4cb917](https://github.com/yahodu/openpic-webapp/commit/c4cb917f42b6e6a97403a9e06cf08eca0daa68d6))
+
 ## [1.104.0](https://github.com/yahodu/openpic-webapp/compare/v1.103.0...v1.104.0) (2026-12-06)
 
 ### Features
