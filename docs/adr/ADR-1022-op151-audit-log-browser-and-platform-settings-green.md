@@ -81,7 +81,7 @@ non-retryable transport row.
 - Focused pins: 23 of 23 unit cases and 23 of 23 integration cases (the two route
   suites and the registry suite); no test, fixture, helper or mock was edited.
 - Full suites on this branch: 243 unit files (4 372 cases passing, 3 skipped) and
-  201 integration files (2 205 cases passing).
+  205 integration files (2 213 cases passing).
 - `tsc` exit 0; `eslint` 0 errors on the touched files; `prettier --check` clean;
   `docs/openapi.json` regenerated and the `openapi-document` drift gate green.
 
