@@ -677,6 +677,14 @@ export const ADMIN_ERROR_TRANSPORT: Readonly<Record<AdminErrorCode, ErrorCatalog
     retryable: false,
     message: "The platform must keep at least one active administrator.",
   },
+  // OP-151 §9.10 (ADR-1021 §D4): a settings write that breaks a documented
+  // guard answers Appendix A.2's `{ key, min, max }` (or the shipped reminder
+  // schedule shape). Append-only, like every other code.
+  setting_out_of_range: {
+    status: 422,
+    retryable: false,
+    message: "The setting is outside its documented range.",
+  },
 };
 
 /**

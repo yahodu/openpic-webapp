@@ -394,7 +394,7 @@ export type ComplianceErrorCode = (typeof COMPLIANCE_ERROR_CODES)[number];
  * they are appended to the client-facing enum and transported from their own
  * table (OP-143, ADR-1006 §D1/§D5). Append-only, like every other code.
  */
-export const ADMIN_ERROR_CODES = ["reason_required", "last_admin"] as const;
+export const ADMIN_ERROR_CODES = ["reason_required", "last_admin", "setting_out_of_range"] as const;
 
 /** A member of the closed {@link ADMIN_ERROR_CODES} set. */
 export type AdminErrorCode = (typeof ADMIN_ERROR_CODES)[number];

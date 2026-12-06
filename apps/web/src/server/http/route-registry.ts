@@ -390,6 +390,12 @@ export const ROUTE_REGISTRY: readonly RouteRegistration[] = [
     "§9.8",
     true
   ),
+  // OP-151 §9.9: the audit browser is read-only by design — one `GET`, and
+  // `admin-audit-log-registry.test.ts` refuses every mutating method on an
+  // audit-log path. §9.10 is the one settings document: a read publishing its
+  // `updatedAt` ETag and an `If-Match`-guarded, reasoned, audited patch.
+  entry("/api/v1/admin/audit-logs", ["GET"], "admin", "admin", "none", "§9.9", false),
+  entry("/api/v1/admin/settings", ["GET", "PATCH"], "admin", "admin", "none", "§9.10", true),
   entry("/api/v1/admin/users/:userId", ["GET", "PATCH"], "admin", "admin", "none", "§9.2", true),
   entry("/api/v1/admin/users/:userId/ban", ["POST"], "admin", "admin", "none", "§9.2", true),
   entry("/api/v1/admin/users/:userId/unban", ["POST"], "admin", "admin", "none", "§9.2", true),
