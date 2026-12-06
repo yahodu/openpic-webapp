@@ -22,6 +22,16 @@
  *
  * A selfie id is the announcement's dedupe key, so every row submits its own
  * selfie: one case cannot consume another's only notification.
+ *
+ * Three further arms are pinned here because a report that merely refuses a
+ * photo cannot see them:
+ *
+ * - only a **terminal** failure owns a refusal — a `done`, a `skipped` and a
+ *   retry that returns the row to `queued` store no reason and announce
+ *   nothing, even when they carry a non-accepted quality block (§10.3.3);
+ * - a reason **already recorded on the row** is the durable verdict: the route
+ *   derives only when the row has none, so a reprocessed selfie that refuses
+ *   again keeps the copy of its first refusal.
  */
 
 import { ObjectId } from "mongodb";
@@ -60,6 +70,7 @@ interface StoredQuality {
 /** A stored `selfies` row reduced to the fields this file asserts. */
 interface StoredSelfie {
   readonly quality?: StoredQuality | null;
+  readonly processing?: { readonly status?: string } | null;
 }
 
 /** The stored outbox row, as these cases read it (§7.7). */
@@ -121,6 +132,32 @@ async function exhaustAttemptBudget(selfieId: string): Promise<void> {
   await app.db
     .collection(COLLECTIONS.selfies)
     .updateOne({ _id: new ObjectId(selfieId) }, { $set: { "processing.maxAttempts": 1 } });
+}
+
+/**
+ * Return a settled selfie to the queue with a reason already recorded on the
+ * row — what a reprocess (or an admin requeue of a terminal failure) leaves
+ * behind (§10.3.3).
+ *
+ * @param selfieId - The selfie to requeue.
+ * @param reason - The `quality.rejectionReason` the earlier attempt recorded.
+ */
+async function requeuedWithReason(selfieId: string, reason: string): Promise<void> {
+  await app.db.collection(COLLECTIONS.selfies).updateOne(
+    { _id: new ObjectId(selfieId) },
+    {
+      $set: {
+        "quality.rejectionReason": reason,
+        "processing.status": "queued",
+        "processing.lastError": {
+          code: "quality_rejected",
+          message: "the photo did not meet the quality bar",
+          at: new Date("2026-09-25T09:05:00.000Z"),
+          retryable: false,
+        },
+      },
+    }
+  );
 }
 
 /**
@@ -258,5 +295,136 @@ describe("when a failed selfie carries no quality refusal", () => {
     const rows = await emittedRejections();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.payload.reason).toBeNull();
+  });
+
+  it("publishes a null reason when zero faces were reported as accepted", async () => {
+    // Accepted wins over zero faces (openpic-worker ADR-0026 §D3): the quality
+    // pass accepted the photograph, so the report stores the block verbatim and
+    // invents no reason for it.
+    const fixture = await claimedSelfie("op175-zero-faces-accepted");
+
+    // Act
+    await reportSelfie({ id: fixture.selfieId, ...refusedItem({ faceCount: 0, accepted: true }) });
+
+    // Assert
+    expect((await storedSelfie(fixture.selfieId)).quality).toMatchObject({
+      faceCount: 0,
+      accepted: true,
+    });
+    expect((await storedSelfie(fixture.selfieId)).quality?.rejectionReason).toBeUndefined();
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBeNull();
+  });
+
+  it("publishes a null reason for a quality_rejected failure with no quality block", async () => {
+    // The worker broke its contract by refusing the photo without the two
+    // facts. Nothing can be derived from an absent block, and guessing
+    // `low_quality` would invent a reason the pipeline never stated, so the row
+    // records none and §6.4 renders the generic `processing_failed` copy.
+    const fixture = await claimedSelfie("op175-refused-without-block");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      error: {
+        code: "quality_rejected",
+        message: "the photo did not meet the quality bar",
+        retryable: false,
+      },
+      matchesCreated: 0,
+    });
+
+    // Assert
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    expect((await storedSelfie(fixture.selfieId)).quality?.rejectionReason).toBeUndefined();
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBeNull();
+  });
+});
+
+describe("when a selfie settles without a refusal", () => {
+  /** The two settled outcomes that never own a refusal (§10.3.3). */
+  const SETTLED = ["done", "skipped"] as const;
+
+  it.each(SETTLED)(
+    "stores no reason and announces nothing for a %s selfie reporting a non-accepted quality block",
+    async (outcome) => {
+      const fixture = await claimedSelfie(`op175-${outcome}-zero-faces`);
+
+      // Act: a quality block is the refusal's evidence, not the verdict.
+      const answer = await reportSelfie({
+        id: fixture.selfieId,
+        outcome,
+        quality: { faceCount: 0, accepted: false },
+        matchesCreated: 0,
+      });
+
+      // Assert: the report applied, and neither write a refusal owns happened.
+      expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+      const stored = await storedSelfie(fixture.selfieId);
+      expect(stored.processing?.status).toBe(outcome);
+      expect(stored.quality).toMatchObject({ faceCount: 0, accepted: false });
+      expect(stored.quality?.rejectionReason).toBeUndefined();
+      expect(await emittedRejections()).toHaveLength(0);
+    }
+  );
+});
+
+describe("when a retryable failure returns a selfie to the queue", () => {
+  it("keeps the item queued, stores no reason and announces nothing", async () => {
+    // `download_failed` is retryable and the budget is untouched (1 of 3), so
+    // the verdict is not terminal (§10.3.3). The quality block rides along; it
+    // must not turn a retry into a refusal the attendee is told about.
+    const fixture = await claimedSelfie("op175-retry-with-quality");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      quality: { faceCount: 0, accepted: false },
+      error: { code: "download_failed", message: "object storage answered 503", retryable: true },
+      matchesCreated: 0,
+    });
+
+    // Assert
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.processing?.status).toBe("queued");
+    expect(stored.quality).toMatchObject({ faceCount: 0, accepted: false });
+    expect(stored.quality?.rejectionReason).toBeUndefined();
+    expect(await emittedRejections()).toHaveLength(0);
+  });
+});
+
+describe("when the row already carries a rejection reason", () => {
+  it("keeps the recorded reason when a reprocessed selfie refuses for another reason", async () => {
+    // A reprocess returns the row to `processing` with the first verdict still
+    // recorded (§10.3.3). The recorded reason is the durable one: the attendee
+    // keeps the copy of the refusal that was recorded, not a second verdict's.
+    const fixture = await submittedSelfie("op175-requeued", "op175-requeued");
+    await requeuedWithReason(fixture.selfieId, "multiple_faces");
+    await claimSelfie(fixture.selfieId, LEASEHOLDER);
+
+    // Act: this attempt refuses a face-less photo — a different reason.
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      ...refusedItem({ faceCount: 0, accepted: false }),
+    });
+
+    // Assert
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.processing?.status).toBe("failed");
+    expect(stored.quality).toMatchObject({
+      faceCount: 0,
+      accepted: false,
+      rejectionReason: "multiple_faces",
+    });
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBe("multiple_faces");
   });
 });
