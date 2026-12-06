@@ -63,6 +63,33 @@ export interface ReportOutcomeDecision {
   readonly lastError: StoredPipelineError | null;
 }
 
+/** The §6.4 `statusDetail` codes a refused selfie's quality block can state. */
+export type SelfieRejectionReason = "no_face_detected" | "multiple_faces" | "low_quality";
+
+/**
+ * Derive the attendee-facing reason from a selfie's quality block (§6.4, §16.4;
+ * openpic-worker ADR-0026).
+ *
+ * The worker never writes `selfies.quality`, so a refused selfie arrives with
+ * two facts only — `faceCount` and `accepted` — and the reason is derived here.
+ * It takes the quality block alone, so a worker's `error.code` can never become
+ * a §6.4 reason, and every answer is already a `REJECTION_DETAILS` key.
+ *
+ * @param quality - The reported quality block, if the item carried one.
+ * @returns The reason, or `null` when the photo was accepted or not measured.
+ */
+export function selfieRejectionReason(
+  quality: { faceCount: number; accepted: boolean } | undefined
+): SelfieRejectionReason | null {
+  if (quality === undefined || quality.accepted) {
+    return null;
+  }
+  if (quality.faceCount === 0) {
+    return "no_face_detected";
+  }
+  return quality.faceCount > 1 ? "multiple_faces" : "low_quality";
+}
+
 /**
  * The failure codes that are terminal however the worker classifies them.
  *

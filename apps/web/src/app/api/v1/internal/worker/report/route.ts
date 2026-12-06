@@ -7,7 +7,7 @@ import { getDb } from "@/server/db/mongo";
 import { withTransaction } from "@/server/db/transaction";
 import { emitDomainEvent } from "@/server/domain/domain-events";
 import { defineRoute } from "@/server/http/define-route";
-import { reduceReportItem } from "@/server/internal/worker-report";
+import { reduceReportItem, selfieRejectionReason } from "@/server/internal/worker-report";
 import { getLogger } from "@/server/logging";
 import { crossTenantReads, tenantRepo } from "@/server/repos";
 import { systemClock } from "@/server/runtime/clock";
@@ -224,6 +224,14 @@ export const POST = defineRoute<
           });
         }
       } else {
+        // One value for both writes. A reason already recorded on the row is
+        // the durable fact; the derivation fills the gap the worker leaves —
+        // and nothing writes that field today, so the derivation is what
+        // production reports (openpic-worker ADR-0026).
+        const rejectionReason =
+          decision.status === "failed"
+            ? (row.quality?.rejectionReason ?? selfieRejectionReason(item.quality))
+            : null;
         const kept = await withTransaction(async (session) => {
           const written = await tenant.collection(COLLECTIONS.selfies).updateOne(
             leaseFilter,
@@ -237,6 +245,8 @@ export const POST = defineRoute<
                       "quality.faceCount": item.quality.faceCount,
                       "quality.accepted": item.quality.accepted,
                     }),
+                // An absent reason is absent: never `null` on the row.
+                ...(rejectionReason === null ? {} : { "quality.rejectionReason": rejectionReason }),
                 ...(item.liveness === undefined
                   ? {}
                   : {
@@ -306,8 +316,8 @@ export const POST = defineRoute<
               payload: {
                 eventId: row.eventId?.toHexString() ?? null,
                 profileId: row.profileId?.toHexString() ?? null,
-                // The row's own stable code (§16.4), never `lastError.code`.
-                reason: row.quality?.rejectionReason ?? null,
+                // The reason derived above (§16.4), never `lastError.code`.
+                reason: rejectionReason,
               },
               // One selfie row is one attempt (§15.3), so a per-selfie key is
               // design §4.8's 1/attempt identity (ADR-0963).

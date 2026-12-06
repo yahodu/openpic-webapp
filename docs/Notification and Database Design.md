@@ -1379,19 +1379,19 @@ erDiagram
 
 ### 16.4 `selfies`
 
-| Field                   | Type           | Purpose                                                                                                              |
-| ----------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `tenantId`, `eventId`   | ObjectId       | Scope                                                                                                                |
-| `subject`               | object         | `{kind, userId?, attendeeSessionId?}`                                                                                |
-| `profileId`             | ObjectId       | → `attendeeEventProfiles`                                                                                            |
-| `assetId`               | ObjectId       | The image                                                                                                            |
-| `liveness`              | object         | **Embedded**: `{required, challengeKind:"gesture", challengeSpec, passed, score, attemptCount, checkedAt, modelKey}` |
-| `quality`               | object         | `{faceCount, largestFaceBox, blurScore, brightnessScore, accepted, rejectionReason}`                                 |
-| `processing`            | object         | Durable job state (§18.2), `priority: "high"`                                                                        |
-| `spaceKey`              | string         | Which embedding space produced `embedding`                                                                           |
-| `embedding`             | **BinData(9)** | The largest face's vector, float32, L2-normalised. Used as the **query vector** — see §17.                           |
-| `isActive`              | bool           | PRD: attendee may reuse a previous selfie; only one is active per profile                                            |
-| `createdAt`, `expireAt` |                |                                                                                                                      |
+| Field                   | Type           | Purpose                                                                                                                                                            |
+| ----------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tenantId`, `eventId`   | ObjectId       | Scope                                                                                                                                                              |
+| `subject`               | object         | `{kind, userId?, attendeeSessionId?}`                                                                                                                              |
+| `profileId`             | ObjectId       | → `attendeeEventProfiles`                                                                                                                                          |
+| `assetId`               | ObjectId       | The image                                                                                                                                                          |
+| `liveness`              | object         | **Embedded**: `{required, challengeKind:"gesture", challengeSpec, passed, score, attemptCount, checkedAt, modelKey}`                                               |
+| `quality`               | object         | `{faceCount, largestFaceBox, blurScore, brightnessScore, accepted, rejectionReason}`; `rejectionReason` is `no_face_detected` \| `multiple_faces` \| `low_quality` |
+| `processing`            | object         | Durable job state (§18.2), `priority: "high"`                                                                                                                      |
+| `spaceKey`              | string         | Which embedding space produced `embedding`                                                                                                                         |
+| `embedding`             | **BinData(9)** | The largest face's vector, float32, L2-normalised. Used as the **query vector** — see §17.                                                                         |
+| `isActive`              | bool           | PRD: attendee may reuse a previous selfie; only one is active per profile                                                                                          |
+| `createdAt`, `expireAt` |                |                                                                                                                                                                    |
 
 **Indexes:** `{profileId:1, isActive:1}` · `{eventId:1, "subject.userId":1, createdAt:-1}` · `{"processing.status":1, "processing.leaseExpiresAt":1}` · `{"subject.userId":1, createdAt:-1}` (reusable selfies across events) · `{expireAt:1}` TTL 0
 
