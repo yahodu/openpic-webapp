@@ -54,6 +54,10 @@ const DERIVATION_CASES: readonly (readonly [
   ["two faces", { faceCount: 2, accepted: false }, "multiple_faces"],
   ["five faces", { faceCount: 5, accepted: false }, "multiple_faces"],
   ["one accepted face", { faceCount: 1, accepted: true }, null],
+  // Accepted wins over zero faces (openpic-worker ADR-0026 §D3): the quality
+  // pass refused to *match* the photo, not to see it. A `no_face_detected` here
+  // would tell the attendee to retake a photo the pipeline accepted.
+  ["zero faces but accepted", { faceCount: 0, accepted: true }, null],
   ["no quality block at all", undefined, null],
 ];
 
@@ -74,9 +78,21 @@ describe("the derived selfie rejection reason", () => {
     }
   );
 
-  it("U4: takes only the quality block, so an error code cannot influence the reason", () => {
-    // The function's whole input is the quality block (§16.4's stable-code rule):
-    // a worker string such as `quality_rejected` must never reach a browser.
-    expect(selfieRejectionReason).toHaveLength(1);
-  });
+  it.each<readonly [string]>([["quality_rejected"], ["liveness_failed"], ["corrupt_image"]])(
+    "U3: ignores the worker's own %s code, because only the quality block decides",
+    (code) => {
+      // The behaviour, not the signature: an implementation that reads the
+      // worker's error code (a field the report item also carries) would answer
+      // something else here. `U1` proves the table; this proves the *input* the
+      // table is read from — the two facts, and nothing beside them.
+      const reported = {
+        faceCount: 0,
+        accepted: false,
+        code,
+        message: "a worker string that must never reach a browser",
+      } as unknown as ReportedQuality;
+
+      expect(selfieRejectionReason(reported)).toBe("no_face_detected");
+    }
+  );
 });
