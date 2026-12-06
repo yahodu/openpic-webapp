@@ -185,6 +185,42 @@ export const INDEX_SPECS: readonly IndexSpec[] = [
     keys: [["expireAt", 1]],
     expireAfterSeconds: 0,
   },
+  // audit_logs — the §9.9 audit browser's four filter shapes, each ending in
+  // the reader's sort key (schema §20.2). Not tenant-scoped: the collection
+  // holds platform-level rows that carry no `tenantId`.
+  {
+    collection: COLLECTIONS.auditLogs,
+    name: "audit_logs_tenant_at",
+    keys: [
+      ["tenantId", 1],
+      ["at", -1],
+    ],
+  },
+  {
+    collection: COLLECTIONS.auditLogs,
+    name: "audit_logs_actor_at",
+    keys: [
+      ["actor.id", 1],
+      ["at", -1],
+    ],
+  },
+  {
+    collection: COLLECTIONS.auditLogs,
+    name: "audit_logs_target_at",
+    keys: [
+      ["target.kind", 1],
+      ["target.id", 1],
+      ["at", -1],
+    ],
+  },
+  {
+    collection: COLLECTIONS.auditLogs,
+    name: "audit_logs_action_at",
+    keys: [
+      ["action", 1],
+      ["at", -1],
+    ],
+  },
 
   // event_organizers — one active membership row per (event, user); an event
   // may carry its organizer plus any number of co-organizers (schema §15.2:

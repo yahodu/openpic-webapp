@@ -1,3 +1,9 @@
+## [1.106.0](https://github.com/yahodu/openpic-webapp/compare/v1.105.0...v1.106.0) (2026-12-06)
+
+### Features
+
+- **admin:** OP-151 audit log browser and platform settings management ([#1088](https://github.com/yahodu/openpic-webapp/issues/1088)) ([430f311](https://github.com/yahodu/openpic-webapp/commit/430f31106738166301b15e02343fe61c5ff53a1f))
+
 ## [1.105.0](https://github.com/yahodu/openpic-webapp/compare/v1.104.0...v1.105.0) (2026-12-06)
 
 ### Features
