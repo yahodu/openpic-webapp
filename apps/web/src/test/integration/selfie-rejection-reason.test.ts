@@ -23,7 +23,7 @@
  * A selfie id is the announcement's dedupe key, so every row submits its own
  * selfie: one case cannot consume another's only notification.
  *
- * Three further arms are pinned here because a report that merely refuses a
+ * Four further arms are pinned here because a report that merely refuses a
  * photo cannot see them:
  *
  * - only a **terminal** failure owns a refusal — a `done`, a `skipped` and a
@@ -31,7 +31,15 @@
  *   nothing, even when they carry a non-accepted quality block (§10.3.3);
  * - a reason **already recorded on the row** is the durable verdict: the route
  *   derives only when the row has none, so a reprocessed selfie that refuses
- *   again keeps the copy of its first refusal.
+ *   again keeps the copy of its first refusal;
+ * - and that recorded reason is **cleared by a success**: a reprocessed selfie
+ *   that reports `done` with an accepted quality block must not keep — nor
+ *   answer on the wire — a stale refusal, because §16.4 never stores
+ *   `accepted: true` beside a reason. A `queued` retry keeps it (the route sets
+ *   the profile to `failed`, and §6.4 renders the stored reason as the
+ *   attendee's `statusDetail` while the retry runs) and a `skipped` item keeps
+ *   it too (the route publishes no profile status, so the last recorded
+ *   refusal still describes the row).
  */
 
 import { ObjectId } from "mongodb";
@@ -43,6 +51,8 @@ import {
   app,
   claimSelfie,
   LEASEHOLDER,
+  pollParticipation,
+  profileRow,
   REPORT_PATH,
   submittedSelfie,
   signedPost,
@@ -158,6 +168,30 @@ async function requeuedWithReason(selfieId: string, reason: string): Promise<voi
       },
     }
   );
+}
+
+/**
+ * A selfie the profile already reads, requeued with its refusal still recorded
+ * — the row shape a successful reprocess starts from (§10.3.3).
+ *
+ * A submitted selfie leaves the profile's `activeSelfieId` null
+ * (`selfie-submit.ts:207`); only a confirmation points it at the row. Point it
+ * here, so §6.4's poll reports this row's stored verdict rather than none.
+ *
+ * @param prefix - The suite-local identity and slug prefix.
+ * @returns The fixture, claimed, with the profile reading its row.
+ */
+async function confirmedThenRequeued(prefix: string): Promise<SelfieFixture> {
+  const fixture = await submittedSelfie(prefix, prefix);
+  await requeuedWithReason(fixture.selfieId, "multiple_faces");
+  await claimSelfie(fixture.selfieId, LEASEHOLDER);
+  await app.db
+    .collection(COLLECTIONS.attendeeEventProfiles)
+    .updateOne(
+      { _id: new ObjectId(fixture.profileId) },
+      { $set: { activeSelfieId: new ObjectId(fixture.selfieId) } }
+    );
+  return fixture;
 }
 
 /**
@@ -426,5 +460,87 @@ describe("when the row already carries a rejection reason", () => {
     const rows = await emittedRejections();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.payload.reason).toBe("multiple_faces");
+  });
+});
+
+describe("when a row that already carries a reason later succeeds", () => {
+  it("clears the recorded reason and answers with none on the wire", async () => {
+    // The reprocess accepts the photo the earlier attempt refused. §16.4 never
+    // stores `accepted: true` beside a reason, and §6.4's poll reads the row
+    // verbatim (`me/route.ts:283`), so a stale reason would reach the attendee.
+    const fixture = await confirmedThenRequeued("op175-f5-success");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "done",
+      quality: { faceCount: 1, accepted: true },
+      matchesCreated: 0,
+    });
+
+    // Assert: the report applied and the stored pair is the accepted one only.
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.quality).toMatchObject({ faceCount: 1, accepted: true });
+    // The route's convention is absent-not-null (report/route.ts:248).
+    expect(stored.quality?.rejectionReason).toBeUndefined();
+
+    // ...and the poll answers the same pair.
+    const me = await pollParticipation(fixture.world.event.slug, {
+      cookie: fixture.world.cookie,
+      ip: fixture.world.ip,
+    });
+    const selfie = me.selfie as { quality?: Record<string, unknown> } | null;
+    expect(selfie?.quality).toEqual({ accepted: true, rejectionReason: null });
+
+    // A requeue seeds no announcement and a success publishes none.
+    expect(await emittedRejections()).toHaveLength(0);
+  });
+
+  it("keeps the recorded reason when a retryable failure returns it to the queue", async () => {
+    // `download_failed` is retryable and the budget is untouched (1 of 3), so
+    // this is a retry, not a terminal refusal (§10.3.3).
+    const fixture = await confirmedThenRequeued("op175-f5-queued");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      quality: { faceCount: 0, accepted: false },
+      error: { code: "download_failed", message: "object storage answered 503", retryable: true },
+      matchesCreated: 0,
+    });
+
+    // Assert: the row is queued with its first refusal still recorded...
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.processing?.status).toBe("queued");
+    expect(stored.quality?.rejectionReason).toBe("multiple_faces");
+    // ...because the route sets the profile to `failed`, and §6.4 renders the
+    // stored reason as the attendee's `statusDetail` mid-retry
+    // (status-detail.ts:107), so clearing it would drop that copy.
+    expect((await profileRow()).status).toBe("failed");
+    // A retry announces nothing.
+    expect(await emittedRejections()).toHaveLength(0);
+  });
+
+  it("keeps the recorded reason when the item is skipped", async () => {
+    const fixture = await confirmedThenRequeued("op175-f5-skipped");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "skipped",
+      quality: { faceCount: 0, accepted: false },
+      matchesCreated: 0,
+    });
+
+    // Assert: a `skipped` item publishes no profile status, so the last
+    // recorded refusal still describes the row (§10.3.3).
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.processing?.status).toBe("skipped");
+    expect(stored.quality?.rejectionReason).toBe("multiple_faces");
+    expect(await emittedRejections()).toHaveLength(0);
   });
 });
