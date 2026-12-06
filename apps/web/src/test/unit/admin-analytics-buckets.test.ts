@@ -16,7 +16,7 @@ import { AppError } from "@/server/http/app-error";
  * §9.11).
  *
  * `analyticsDaily` stores one row per **IST** calendar day (the OP-139 rollup
- * buckets on `Asia/Kolkata`, ADR-0918 §A5). The series endpoint serves the same
+ * buckets on `Asia/Kolkata`, contract §10.2). The series endpoint serves the same
  * stored days at `granularity=day|week|month`, so the re-bucketing must use the
  * same calendar the rollup wrote: an IST week starts on Monday and an IST month
  * starts on the 1st, and neither is a UTC boundary — `2025-12-31T18:30:00Z` is
