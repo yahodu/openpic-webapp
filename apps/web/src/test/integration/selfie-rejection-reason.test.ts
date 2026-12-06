@@ -1,0 +1,262 @@
+/**
+ * Integration / contract — the report route derives the attendee rejection
+ * reason (OP-175; contract §10.3.3, §6.4; schema §16.4/§18.2/§19.1;
+ * openpic-worker ADR-0026).
+ *
+ * The worker is forbidden to write `selfies.quality` (§1.2 of its conventions),
+ * so a refused selfie arrives carrying two facts only — `quality.faceCount` and
+ * `quality.accepted` — and the server must turn them into the stable attendee
+ * reason. Those rows are driven **through** `POST /api/v1/internal/worker/report`
+ * with no `quality.rejectionReason` seeded by hand, which is what the sibling
+ * notification spec does not do: there the field is written before the report,
+ * so a route that derives nothing still passes it.
+ *
+ * Two assertions per row, because the two are not the same write:
+ *
+ * - the stored `selfies.quality.rejectionReason` — the field §6.4's poll reads;
+ * - the published `attendee.selfie.rejected` payload's `reason` — the field the
+ *   feed template renders. The payload is built from the row read **before**
+ *   the `$set` (`report/route.ts:144` vs `:310`), so an implementation that only
+ *   extends the `$set` still publishes `null`. That is the bug this file exists
+ *   to catch.
+ *
+ * A selfie id is the announcement's dedupe key, so every row submits its own
+ * selfie: one case cannot consume another's only notification.
+ */
+
+import { ObjectId } from "mongodb";
+import { describe, expect, it } from "vitest";
+
+import { COLLECTIONS } from "@/server/db/collections";
+
+import {
+  app,
+  claimSelfie,
+  LEASEHOLDER,
+  REPORT_PATH,
+  submittedSelfie,
+  signedPost,
+  workerReportHandler,
+  type SelfieFixture,
+} from "../helpers/internal-worker-harness";
+import { bodyOf } from "../helpers/selfie-flow";
+
+/** The catalogue key the refusal is announced under (design §4.8). */
+const REJECTED = "attendee.selfie.rejected";
+
+/** The two quality facts a selfie report carries (§10.3.2). */
+interface ReportedQuality {
+  readonly faceCount: number;
+  readonly accepted: boolean;
+}
+
+/** The stored `selfies.quality` block, as these cases read it (§16.4). */
+interface StoredQuality {
+  readonly faceCount?: number;
+  readonly accepted?: boolean;
+  readonly rejectionReason?: string | null;
+}
+
+/** A stored `selfies` row reduced to the fields this file asserts. */
+interface StoredSelfie {
+  readonly quality?: StoredQuality | null;
+}
+
+/** The stored outbox row, as these cases read it (§7.7). */
+interface EmittedRow {
+  readonly payload: Record<string, unknown>;
+}
+
+/**
+ * The stored selfie row.
+ *
+ * @param selfieId - The selfie to read.
+ * @returns The row's quality block.
+ */
+async function storedSelfie(selfieId: string): Promise<StoredSelfie> {
+  const row = await app.db.collection(COLLECTIONS.selfies).findOne({ _id: new ObjectId(selfieId) });
+  if (row === null) {
+    throw new Error(`expected a stored selfie ${selfieId}`);
+  }
+  return row as unknown as StoredSelfie;
+}
+
+/**
+ * The `attendee.selfie.rejected` rows the report has published so far.
+ *
+ * @returns The outbox rows, oldest first.
+ */
+async function emittedRejections(): Promise<readonly EmittedRow[]> {
+  const rows = await app.db
+    .collection(COLLECTIONS.domainEvents)
+    .find({ eventKey: REJECTED })
+    .sort({ _id: 1 })
+    .toArray();
+  return rows as unknown as readonly EmittedRow[];
+}
+
+/**
+ * Submit one selfie and claim it, so the report that follows is meaningful
+ * (§10.3.1's claim precedes the report).
+ *
+ * @param prefix - The suite-local identity/slug prefix.
+ * @returns The fixture, with a claimed selfie row.
+ */
+async function claimedSelfie(prefix: string): Promise<SelfieFixture> {
+  const fixture = await submittedSelfie(prefix, prefix);
+  await claimSelfie(fixture.selfieId, LEASEHOLDER);
+  return fixture;
+}
+
+/**
+ * Spend a retryable item's attempt budget, so the failure it reports is
+ * terminal rather than a `queued` retry that announces nothing (§10.3.3).
+ *
+ * The claim that follows increments `attempts` to this budget, which is what
+ * makes `retryable: true` land on `failed`.
+ *
+ * @param selfieId - The selfie whose budget to shrink.
+ */
+async function exhaustAttemptBudget(selfieId: string): Promise<void> {
+  await app.db
+    .collection(COLLECTIONS.selfies)
+    .updateOne({ _id: new ObjectId(selfieId) }, { $set: { "processing.maxAttempts": 1 } });
+}
+
+/**
+ * Report one selfie verdict, exactly as the worker does (§10.3.2).
+ *
+ * @param item - The `selfie` item's fields, without `kind`.
+ * @returns The parsed `200` body.
+ */
+async function reportSelfie(item: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const response = await workerReportHandler(
+    signedPost(REPORT_PATH, { workerId: LEASEHOLDER, items: [{ kind: "selfie", ...item }] })
+  );
+  return bodyOf(response, 200, "POST internal worker/report");
+}
+
+/**
+ * The refusal the worker reports: a terminal failure whose reason lives only in
+ * the quality block (openpic-worker ADR-0026 §D1/§D3).
+ *
+ * @param quality - The two reported facts.
+ * @returns The item's fields, without `id` and `kind`.
+ */
+function refusedItem(quality: ReportedQuality): Record<string, unknown> {
+  return {
+    outcome: "failed",
+    quality,
+    error: {
+      code: "quality_rejected",
+      message: "the photo did not meet the quality bar",
+      retryable: false,
+    },
+    matchesCreated: 0,
+  };
+}
+
+/** One derivation row: the suite prefix, the reported quality, the reason. */
+const DERIVATION_ROWS: readonly (readonly [string, ReportedQuality, string])[] = [
+  ["op175-derive-zero-faces", { faceCount: 0, accepted: false }, "no_face_detected"],
+  ["op175-derive-two-faces", { faceCount: 2, accepted: false }, "multiple_faces"],
+  ["op175-derive-low-quality", { faceCount: 1, accepted: false }, "low_quality"],
+];
+
+describe("when a refused selfie reports a quality block", () => {
+  it.each(DERIVATION_ROWS)("stores and publishes %s as %s", async (prefix, quality, expected) => {
+    const fixture = await claimedSelfie(prefix);
+
+    // Act
+    const answer = await reportSelfie({ id: fixture.selfieId, ...refusedItem(quality) });
+
+    // Assert: the row the §6.4 poll reads...
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    expect((await storedSelfie(fixture.selfieId)).quality).toMatchObject({
+      faceCount: quality.faceCount,
+      accepted: false,
+      rejectionReason: expected,
+    });
+    // ...and the payload the feed renders. This half reddens when the reason
+    // is computed for the `$set` but the announcement still re-reads the
+    // pre-write row (route.ts:144 vs :310).
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBe(expected);
+  });
+
+  it("derives the reason from the quality block even when the error code disagrees", async () => {
+    // The vocabulary is quality-driven (§16.4): a worker string is never the
+    // attendee-facing reason, so the same `{faceCount: 0, accepted: false}`
+    // answers `no_face_detected` whatever `error.code` says.
+    const fixture = await claimedSelfie("op175-derive-code-ignored");
+
+    // Act
+    await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      quality: { faceCount: 0, accepted: false },
+      error: { code: "liveness_failed", message: "screen replay detected", retryable: false },
+      matchesCreated: 0,
+    });
+
+    // Assert
+    expect((await storedSelfie(fixture.selfieId)).quality?.rejectionReason).toBe(
+      "no_face_detected"
+    );
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBe("no_face_detected");
+  });
+});
+
+describe("when a failed selfie carries no quality refusal", () => {
+  it("publishes a null reason and writes none for an item with no quality block", async () => {
+    const fixture = await submittedSelfie("op175-no-quality", "op175-no-quality");
+    // `download_failed` is retryable, so the budget is spent first: only a
+    // terminal failure announces anything (§10.3.3).
+    await exhaustAttemptBudget(fixture.selfieId);
+    await claimSelfie(fixture.selfieId, LEASEHOLDER);
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      error: { code: "download_failed", message: "object storage answered 503", retryable: true },
+      matchesCreated: 0,
+    });
+
+    // Assert
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    expect((await storedSelfie(fixture.selfieId)).quality?.rejectionReason ?? null).toBeNull();
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBeNull();
+  });
+
+  it("publishes a null reason for a liveness failure whose quality block was accepted", async () => {
+    // §6.4 renders a liveness failure from `processing.lastError.code`; writing
+    // a quality reason here would replace that detail with the wrong copy.
+    const fixture = await claimedSelfie("op175-liveness-failed");
+
+    // Act
+    await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      quality: { faceCount: 1, accepted: true },
+      liveness: { passed: false, score: 0.11 },
+      error: { code: "liveness_failed", message: "screen replay detected", retryable: false },
+      matchesCreated: 0,
+    });
+
+    // Assert: the accepted block is stored verbatim, with no reason added.
+    expect((await storedSelfie(fixture.selfieId)).quality).toMatchObject({
+      faceCount: 1,
+      accepted: true,
+    });
+    expect((await storedSelfie(fixture.selfieId)).quality?.rejectionReason ?? null).toBeNull();
+    const rows = await emittedRejections();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.payload.reason).toBeNull();
+  });
+});
