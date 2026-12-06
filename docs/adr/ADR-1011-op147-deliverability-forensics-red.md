@@ -376,3 +376,41 @@ carried into this branch. The three defects, for the record:
 - The admin UI (later cards of this epic) — this lane is the HTTP surface only.
 - Suppression creation (provider receipts and the unsubscribe route own it; OP-137).
 - Redelivery of a `failed` dispatch (OP-96's retry sweep owns it).
+
+## Review outcome — APPROVED WITH FINDINGS (round 3, execution lens)
+
+Reviewed PR #1077 at head `ff692748` (squash `9ec8c0ce`, tree `a637d423`) in review card `t_9dac57c4`.
+Every figure below was re-measured on the tree this section lands on (`e648f269`), not transcribed from
+the review card:
+
+- `vitest run --project unit`: 238 files, 4265 passed, 3 skipped;
+- `vitest run --project integration`: 196 files, 2122 passed;
+- `tsc -p apps/web/tsconfig.json --noEmit` exit 0; `prettier --check .` clean;
+- `eslint`: 0 errors and the same 4 pre-existing `security/*` warnings as `96488974`, at shifted lines —
+  `indexes.ts:1061`/`:1082` and `route-registry.ts:1296`/`:1357` here, `:1026`/`:1047` and `:1246`/`:1307`
+  at the baseline, proved with `git show 96488974:<path> | eslint --stdin --stdin-filename <path>`;
+- the `adr-*` guard family: 12 files, 481 passed; `adr-numbering` alone 29/29;
+- §9.1 gate G1–G7 PASS on `ff692748`; G7 swept the _added_ ADR only (`git`-added file list), because a
+  stacked lane's head necessarily contains its base's records.
+
+The card's review-head figures — unit 236 files / 4258 passed / 3 skipped, integration 192 files / 2096
+passed — are stale against this base rather than contradicted: `7397774d` (OP-148) landed after the
+review and adds exactly two unit specs (7 cases) and four integration specs (26 cases, each set run on
+its own here) while changing no existing spec file, and 236 + 2 = 238, 4258 + 7 = 4265, 192 + 4 = 196,
+2096 + 26 = 2122.
+
+The three test-side corrections under review landed as `acc1faac` (card `t_9d66db15`); §Measured GREEN
+above cites them. Nothing in §D1–§D9 is retracted, and the trunk still carries the decision: `INDEX_SPECS`
+declares all three §D3 shapes (the skip index's `partialFilterExpression: { skipReason: { $gt: "" } }`
+included), `buildDispatchFilter` still ignores a blank `from`/`to` and admits only the seven filterable
+fields, and `dispatchSummaryRates` still divides by every row of its bucket.
+
+Findings raised by the review, beyond the pinned §9.5 criteria and routed to their own card rather than
+bounced: a rejected transport send leaves no ledger row (the append-only ledger cannot answer "why didn't
+they get it" for a failed resend, and the send runs inside the transaction — `send` at `:140` precedes
+`insertOne` at `:176` inside `defineAdminMutation`'s `withTransaction`); the summary aggregates an
+unbounded window when `from`/`to` are omitted (`$match` at `:110` with no `$limit`); `queuedAt` is
+dereferenced at `notification-dispatches/route.ts:164` where its siblings degrade to `null`; the
+cross-tenant `userId` read is by §D3a's documented tenant-scope exception. The follow-up lane's own
+record will document what followed — this section does not name its ADR number, which may renumber while
+its PR is open.
