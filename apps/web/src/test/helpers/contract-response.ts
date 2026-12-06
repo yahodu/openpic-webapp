@@ -1,6 +1,7 @@
 import { expect } from "vitest";
 
 import { apiErrorSchema, findForbiddenFields } from "@openpic/contracts";
+import type { NeverReturnProfile } from "@openpic/contracts";
 import { SECURITY_HEADERS } from "@/server/http/respond";
 
 /**
@@ -27,10 +28,18 @@ const NO_BODY_STATUSES: ReadonlySet<number> = new Set([204, 304]);
  * @param response - The response under test.
  * @param body - The parsed body the caller asserts on, or `undefined` for a
  *   body-less status.
+ * @param profile - The §0.15 audience the response is projected for. An admin
+ *   read is `"admin"` because that is the one profile `rawPayload` is
+ *   legitimate for (the webhook inbox exists to serve it); every other profile,
+ *   `externalRefs` and `_id` included, stays forbidden.
  * @throws An assertion error naming the drifted header, the offending field
  *   path or the non-envelope failure body.
  */
-export function expectContractResponse(response: Response, body: unknown): void {
+export function expectContractResponse(
+  response: Response,
+  body: unknown,
+  profile: NeverReturnProfile = "default"
+): void {
   const status = response.status;
   const bodyForbidden = NO_BODY_STATUSES.has(status);
 
@@ -57,7 +66,7 @@ export function expectContractResponse(response: Response, body: unknown): void 
   }
 
   expect(
-    findForbiddenFields(body),
+    findForbiddenFields(body, profile),
     "the response body carries a never-return field (§0.15)"
   ).toEqual([]);
 }

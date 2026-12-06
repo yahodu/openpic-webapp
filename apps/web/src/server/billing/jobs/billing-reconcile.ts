@@ -41,8 +41,14 @@ interface ReconcileCandidate {
   readonly ref: ProviderRef | null;
 }
 
-/** The subscription-scoped provider ref stored on a row's `externalRefs` (§11.1). */
-function subscriptionRefOf(value: unknown): ProviderRef | null {
+/**
+ * The subscription-scoped provider ref stored on a row's `externalRefs` (§11.1).
+ *
+ * Exported so the admin reconciliation read (OP-149 §7) resolves a row's ref the
+ * same way this job does — one parser, so the view and the cron can never
+ * disagree about which rows the provider owns.
+ */
+export function subscriptionRefOf(value: unknown): ProviderRef | null {
   if (!Array.isArray(value)) {
     return null;
   }

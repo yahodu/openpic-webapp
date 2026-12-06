@@ -342,6 +342,40 @@ export const ROUTE_REGISTRY: readonly RouteRegistration[] = [
     true
   ),
   entry("/api/v1/admin/users", ["GET"], "admin", "admin", "none", "§9.2", false),
+  // OP-149 §9.7: the billing-ops surface. The two reads are the dunning cohort
+  // and the webhook inbox; the four mutations are §9.1 admin mutations (a
+  // reason and one audit row each), and the operator's PATCH is the C6
+  // validator's route.
+  entry("/api/v1/admin/subscriptions", ["GET", "POST"], "admin", "admin", "none", "§9.7", true),
+  entry(
+    "/api/v1/admin/subscriptions/:subscriptionId",
+    ["PATCH"],
+    "admin",
+    "admin",
+    "none",
+    "§9.7",
+    true
+  ),
+  entry(
+    "/api/v1/admin/subscriptions/:subscriptionId/credit",
+    ["POST"],
+    "admin",
+    "admin",
+    "none",
+    "§9.7",
+    true
+  ),
+  entry("/api/v1/admin/webhook-events", ["GET"], "admin", "admin", "none", "§9.7", false),
+  entry(
+    "/api/v1/admin/webhook-events/:eventId/replay",
+    ["POST"],
+    "admin",
+    "admin",
+    "none",
+    "§9.7",
+    true
+  ),
+  entry("/api/v1/admin/billing/reconciliation", ["GET"], "admin", "admin", "none", "§9.7", false),
   entry("/api/v1/admin/users/:userId", ["GET", "PATCH"], "admin", "admin", "none", "§9.2", true),
   entry("/api/v1/admin/users/:userId/ban", ["POST"], "admin", "admin", "none", "§9.2", true),
   entry("/api/v1/admin/users/:userId/unban", ["POST"], "admin", "admin", "none", "§9.2", true),

@@ -85,7 +85,8 @@ export type AuditTargetKind =
   | "notification_dispatch"
   | "notification_suppression"
   | "pipeline"
-  | "face_model";
+  | "face_model"
+  | "webhook_event";
 
 /** One `auditLogs` document, minus the two instants the writer stamps (§D2). */
 export interface AuditLogEntry {
