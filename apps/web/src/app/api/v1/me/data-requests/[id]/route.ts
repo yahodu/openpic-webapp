@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import { z } from "zod";
 
 import { verifyDsrReceipt } from "@/server/compliance/receipt";
+import { signExportLink } from "@/server/compliance/dsr-execution";
 import { isoOf } from "@/server/compliance/serialize";
 import { getConfig } from "@/server/config/env";
 import { COLLECTIONS } from "@/server/db/collections";
@@ -9,6 +10,7 @@ import { getDb } from "@/server/db/mongo";
 import { defineRoute } from "@/server/http/define-route";
 import { appError } from "@/server/http/errors";
 import { platformRepo } from "@/server/repos";
+import { systemClock } from "@/server/runtime/clock";
 
 import { acknowledgementFor } from "../_lib/acknowledgement";
 import { dsrReadAuth } from "../_lib/principal";
@@ -32,6 +34,15 @@ const executionStepSchema = z.object({
   at: z.iso.datetime(),
 });
 
+/** The signed export link (§8.1). */
+const exportLinkSchema = z.object({
+  url: z.string(),
+  expiresAt: z.iso.datetime(),
+  downloadsRemaining: z.number().int(),
+  bytes: z.number(),
+  format: z.string(),
+});
+
 /** The owner's view of one request. */
 const detailSchema = z.object({
   id: z.string(),
@@ -43,9 +54,7 @@ const detailSchema = z.object({
   acknowledgement: z.string(),
   completedAt: z.iso.datetime().nullable(),
   executionLog: z.array(executionStepSchema),
-  // `shortcut: export delivery is OP-150's (execution + signed URL), so the
-  // field is null until an export exists; the pinned cases only cover null.`
-  export: z.null(),
+  export: exportLinkSchema.nullable(),
 });
 
 /** The `{id}` path segment, or `null` when absent or malformed. */
@@ -53,6 +62,40 @@ function requestIdFrom(request: Request): ObjectId | null {
   const segments = new URL(request.url).pathname.split("/").filter((segment) => segment !== "");
   const raw = segments.at(-1);
   return raw !== undefined && ObjectId.isValid(raw) ? new ObjectId(raw) : null;
+}
+
+/**
+ * The subject's signed export link, or `null` before an export exists (§8.1).
+ *
+ * The bytes are the stored export asset's byte count, so the subject is told
+ * how large the download is before it starts.
+ *
+ * @param row - The stored request row.
+ * @param requestId - The request's id.
+ * @returns The signed link, or `null`.
+ */
+async function exportLinkOf(
+  row: Record<string, unknown>,
+  requestId: ObjectId
+): Promise<ReturnType<typeof signExportLink> | null> {
+  const exportAssetId = row.exportAssetId;
+  if (!(exportAssetId instanceof ObjectId)) {
+    return null;
+  }
+  const asset = (await platformRepo(getDb())
+    .collection(COLLECTIONS.mediaAssets)
+    .findOne({ _id: exportAssetId })) as Record<string, unknown> | null;
+  if (asset === null) {
+    return null;
+  }
+  const bytes = Number((asset.storage as { readonly bytes?: unknown } | undefined)?.bytes ?? 0);
+  return signExportLink({
+    requestId: requestId.toHexString(),
+    baseUrl: getConfig().app.baseUrl,
+    secret: getConfig().internal.apiSecret,
+    bytes,
+    now: systemClock.now(),
+  });
 }
 
 export const GET = defineRoute({
@@ -117,6 +160,8 @@ export const GET = defineRoute({
 
     const rawLog = Array.isArray(row.executionLog) ? row.executionLog : [];
     const slaDueAt = isoOf(row.slaDueAt);
+    const rowId = row._id instanceof ObjectId ? row._id : requestId;
+    const exportLink = rowId === null ? null : await exportLinkOf(row, rowId);
 
     return {
       body: {
@@ -132,7 +177,7 @@ export const GET = defineRoute({
           const step = entry as Record<string, unknown>;
           return { step: String(step.step), count: Number(step.count), at: isoOf(step.at) };
         }),
-        export: null,
+        export: exportLink,
       },
     };
   },

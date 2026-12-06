@@ -51,7 +51,8 @@ export interface AdminMutationTarget {
     | "notification_suppression"
     | "pipeline"
     | "face_model"
-    | "webhook_event";
+    | "webhook_event"
+    | "data_request";
   readonly id: string;
 }
 

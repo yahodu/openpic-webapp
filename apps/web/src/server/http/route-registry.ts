@@ -376,6 +376,20 @@ export const ROUTE_REGISTRY: readonly RouteRegistration[] = [
     true
   ),
   entry("/api/v1/admin/billing/reconciliation", ["GET"], "admin", "admin", "none", "§9.7", false),
+  // OP-150 §9.8: the DSR queue. The list is the operator's SLA-ordered page; the
+  // status patch and the counted execute are §9.1 admin mutations (one audit row
+  // each, execute's `reason` required).
+  entry("/api/v1/admin/data-requests", ["GET"], "admin", "admin", "none", "§9.8", false),
+  entry("/api/v1/admin/data-requests/:id", ["PATCH"], "admin", "admin", "none", "§9.8", true),
+  entry(
+    "/api/v1/admin/data-requests/:id/execute",
+    ["POST"],
+    "admin",
+    "admin",
+    "none",
+    "§9.8",
+    true
+  ),
   entry("/api/v1/admin/users/:userId", ["GET", "PATCH"], "admin", "admin", "none", "§9.2", true),
   entry("/api/v1/admin/users/:userId/ban", ["POST"], "admin", "admin", "none", "§9.2", true),
   entry("/api/v1/admin/users/:userId/unban", ["POST"], "admin", "admin", "none", "§9.2", true),
