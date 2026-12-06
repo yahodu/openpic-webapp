@@ -1,3 +1,9 @@
+## [1.104.0](https://github.com/yahodu/openpic-webapp/compare/v1.103.0...v1.104.0) (2026-12-06)
+
+### Features
+
+- **internal:** OP-175 derive, store and publish the selfie rejection reason ([#1086](https://github.com/yahodu/openpic-webapp/issues/1086)) ([ecc2e4c](https://github.com/yahodu/openpic-webapp/commit/ecc2e4c6a81184d3303420243232a97ce6dd6d1d)), closes [#1046](https://github.com/yahodu/openpic-webapp/issues/1046) [#1085](https://github.com/yahodu/openpic-webapp/issues/1085) [#1046](https://github.com/yahodu/openpic-webapp/issues/1046)
+
 ## [1.103.0](https://github.com/yahodu/openpic-webapp/compare/v1.102.0...v1.103.0) (2026-12-06)
 
 ### Features
