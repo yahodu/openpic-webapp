@@ -91,10 +91,15 @@ arm stays green.
 
 ## Evidence
 
-Focused unit `24 passed (24)`; focused integration `32 passed (32)`; the
-OP-138 pack and the registry/OpenAPI conformance suites green; full unit `241`
-files / `4339 passed | 3 skipped`; `tsc` exit 0; `eslint` 0; `prettier --check`
-clean. Full integration and the PR CI run are recorded on the card.
+Measured at the implementation head `f97e1e50` (this Evidence block is the only
+code-free correction in the commit after it):
+
+- focused unit `24 passed (24)`; focused integration `32 passed (32)`;
+- full unit `241` files / `4339 passed | 3 skipped`; full integration `201` files
+  / `2184 passed`;
+- `tsc` exit 0, `eslint` 0, `prettier --check` clean.
+
+The PR CI run for the merged head is recorded on the card.
 
 ## Consequences
 
