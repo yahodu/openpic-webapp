@@ -39,7 +39,7 @@ const dispatchRowSchema = z.object({
     .nullable(),
   attempts: z.number(),
   lastError: z.unknown(),
-  queuedAt: z.string(),
+  queuedAt: z.string().nullable(),
   sentAt: z.string().nullable(),
   deliveredAt: z.string().nullable(),
   failedAt: z.string().nullable(),
@@ -140,7 +140,9 @@ export const GET = defineRoute({
       .toArray();
 
     const page = buildCursorPage(rows, limit, (row) => ({
-      c: String((row.queuedAt as Date).getTime()),
+      // A row that violates §19.5's `queuedAt` degrades to the epoch key rather
+      // than failing the page; such a cursor is terminal (ADR-1025 §D3).
+      c: row.queuedAt instanceof Date ? String(row.queuedAt.getTime()) : "0",
       i: String(row._id),
     }));
 
@@ -164,7 +166,7 @@ export const GET = defineRoute({
           providerRef: providerRefOf(row.providerRef),
           attempts: typeof row.attempts === "number" ? row.attempts : 0,
           lastError: row.lastError ?? null,
-          queuedAt: (row.queuedAt as Date).toISOString(),
+          queuedAt: isoOrNull(row.queuedAt),
           sentAt: isoOrNull(row.sentAt),
           deliveredAt: isoOrNull(row.deliveredAt),
           failedAt: isoOrNull(row.failedAt),
