@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +35,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  *      read the health endpoint.
  *   4. **Sections a consumer looks for**, **declared prerequisites** and
  *      **resolvable relative links**.
+ *   5. **The value column of the variable reference.** Every row that prints a
+ *      local value must print the value `.env.example` declares, a row that
+ *      prints `—` must be one the file leaves blank, and every key the file
+ *      carries must own a row — the census above only checks that a key is
+ *      *named*, so a changed default would otherwise keep the README's stale
+ *      value with every case green.
+ *   6. **The workflow set.** The `.yml` names the README names must be exactly
+ *      the files in `.github/workflows`, so adding, renaming or deleting a
+ *      workflow reds here instead of leaving the guide quietly incomplete.
+ *   7. **The coverage floors.** The numbers the Testing section states must be
+ *      the `coverage.thresholds` `vitest.config.ts` enforces.
  *
  * The guide is a document, so the assertions are about text, but every text
  * assertion here is tied to a fact read from a code artifact (`package.json`,
@@ -553,5 +564,398 @@ describe("README run instructions", () => {
     expect(missing, `README.md links these paths that do not exist: ${missing.join(", ")}`).toEqual(
       []
     );
+  });
+});
+
+/** One markdown table: its header cells and its data rows, as arrays of cells. */
+interface MarkdownTable {
+  readonly header: readonly string[];
+  readonly rows: readonly (readonly string[])[];
+}
+
+/**
+ * Split one markdown table row into its trimmed cells.
+ *
+ * The leading and trailing pipes are structure, so they are dropped before the
+ * split. A cell that carries a pipe of its own (an escaped `\|`) would be cut in
+ * two, so the tables this census reads must not carry one: the value comparison
+ * below then reds loudly instead of comparing half a row.
+ *
+ * @param row - One `| … |` table row.
+ * @returns The row's cells, trimmed.
+ */
+function tableCellsOf(row: string): string[] {
+  const trimmed = row.trim();
+  const withoutLeading = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
+  const withoutTrailing = withoutLeading.endsWith("|")
+    ? withoutLeading.slice(0, -1)
+    : withoutLeading;
+
+  return withoutTrailing.split("|").map((cell) => cell.trim());
+}
+
+/**
+ * Collect the markdown tables in one document.
+ *
+ * A table is a run of lines that each start with `|`: the first is the header,
+ * the second the `---` separator, and the rest are data rows. Fenced code
+ * blocks are dropped first, so a table-shaped example inside a fence cannot be
+ * mistaken for a table the document asserts.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns Every table with at least one data row, in document order.
+ */
+function markdownTablesOf(markdown: string): MarkdownTable[] {
+  const lines = withoutFencedCodeBlocks(markdown).split("\n");
+  const tables: MarkdownTable[] = [];
+  let start = 0;
+
+  while (start < lines.length) {
+    const head = lines.at(start);
+    if (!head?.trim().startsWith("|")) {
+      start += 1;
+      continue;
+    }
+
+    const block: string[] = [];
+    let cursor = start;
+    while (cursor < lines.length) {
+      const line = lines.at(cursor);
+      if (!line?.trim().startsWith("|")) {
+        break;
+      }
+      block.push(line);
+      cursor += 1;
+    }
+
+    const headerRow = block[0];
+    const dataRows = block.slice(2);
+    if (headerRow !== undefined && dataRows.length > 0) {
+      tables.push({
+        header: tableCellsOf(headerRow),
+        rows: dataRows.map((row) => tableCellsOf(row)),
+      });
+    }
+
+    start = cursor;
+  }
+
+  return tables;
+}
+
+/** The cell a variable table prints when `.env.example` leaves the value blank. */
+const NOT_SET_LOCALLY = "\u2014";
+
+/** One row of a README variable table, as the value census reads it. */
+interface VariableRow {
+  /** The `SCREAMING_SNAKE` key the row's first cell names. */
+  readonly key: string;
+  /** The cell under a `Local value…` column, or `undefined` when its table has none. */
+  readonly valueCell: string | undefined;
+}
+
+/**
+ * Collect the rows of every variable table in the README.
+ *
+ * A table qualifies when its first header cell is `Variable` — that is what
+ * separates the variable reference and the feature-flag table from the script
+ * and workflow tables, whose first column is a command or a workflow name. A
+ * row qualifies when its first cell is exactly one backticked `SCREAMING_SNAKE`
+ * token, and its value cell is the one under a `Local value…` header, when the
+ * table carries that column.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns Every qualifying row, in document order.
+ */
+function variableRowsOf(markdown: string): VariableRow[] {
+  const rows: VariableRow[] = [];
+
+  for (const table of markdownTablesOf(markdown)) {
+    if (!/^variable$/iu.test(table.header.at(0) ?? "")) {
+      continue;
+    }
+
+    const valueColumn = table.header.findIndex((cell) => /local value/iu.test(cell));
+
+    for (const row of table.rows) {
+      const key = /^`([A-Z][A-Z0-9_]{2,})`$/u.exec(row.at(0) ?? "")?.at(1);
+      if (key === undefined) {
+        continue;
+      }
+
+      rows.push({ key, valueCell: valueColumn === -1 ? undefined : row.at(valueColumn) });
+    }
+  }
+
+  return rows;
+}
+
+/** The directory the repository keeps its workflow definitions in. */
+const WORKFLOWS_DIRECTORY = ".github/workflows";
+
+/**
+ * The `*.yml` / `*.yaml` file names in `.github/workflows`.
+ *
+ * @returns The workflow file names as the file system holds them, sorted.
+ */
+function workflowFilesOnDisk(): string[] {
+  return readdirSync(resolve(REPO_ROOT, WORKFLOWS_DIRECTORY))
+    .filter((name) => /\.ya?ml$/u.test(name))
+    .sort();
+}
+
+/**
+ * Every `.yml` / `*.yaml` file name the README mentions.
+ *
+ * The token is the whole file name (`ci.yml`), read from the raw document so a
+ * name inside a fenced example still counts. The CI badge's
+ * `…/actions/workflows/ci.yml` link yields the same token, which is correct: it
+ * names the workflow the badge reports.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The distinct file names, sorted.
+ */
+function workflowNamesIn(markdown: string): string[] {
+  return [
+    ...new Set([...markdown.matchAll(/[A-Za-z0-9_.-]+\.ya?ml/gu)].map(([name = ""]) => name)),
+  ].sort();
+}
+
+/** The Vitest configuration whose coverage floors the README quotes. */
+const VITEST_CONFIG = "vitest.config.ts";
+
+/** One `key: number` or `key: { … }` entry inside `coverage.thresholds`. */
+const THRESHOLD_ENTRY = /(?:"([^"]+)"|([A-Za-z_$][\w$]*))\s*:\s*(?:\{([^{}]*)\}|(\d+))/gu;
+
+/** One `metric: number` pair inside a per-path threshold. */
+const THRESHOLD_METRIC = /([A-Za-z]+)\s*:\s*(\d+)/gu;
+
+/** One coverage threshold: the metric floors of one scope. */
+interface CoverageThreshold {
+  /** `global` for the top-level floors, else the config's per-path key. */
+  readonly scope: string;
+  /** Metric name → required percentage, e.g. `{ lines: 80, … }`. */
+  readonly metrics: Readonly<Record<string, number>>;
+}
+
+/**
+ * Return the text inside the brace block that follows `opener`.
+ *
+ * The scan is quote-aware and depth-counting, so the nested `include` array and
+ * the per-path objects are carried along with the block and no regular
+ * expression has to model them. A document whose shape no longer matches
+ * throws with the block it could not find, so a restructured `vitest.config.ts`
+ * reds this case instead of silently pinning nothing.
+ *
+ * @param source - TypeScript source to read.
+ * @param opener - Pattern whose match ends with the block's `{`.
+ * @param description - What the block is called, for the failure message.
+ * @returns The block's inner text, braces excluded.
+ */
+function bracedBlockAfter(source: string, opener: RegExp, description: string): string {
+  const match = opener.exec(source);
+  if (!match?.[0].endsWith("{")) {
+    throw new Error(`${VITEST_CONFIG} has no ${description}`);
+  }
+
+  const open = match.index + match[0].length - 1;
+  let depth = 0;
+  let quote: string | undefined;
+
+  for (let cursor = open; cursor < source.length; cursor += 1) {
+    const char = source.at(cursor);
+
+    if (quote !== undefined) {
+      if (char === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(open + 1, cursor);
+      }
+    }
+  }
+
+  throw new Error(`${VITEST_CONFIG}'s ${description} is not brace-balanced`);
+}
+
+/**
+ * Read `coverage.thresholds` out of `vitest.config.ts`.
+ *
+ * The top-level floors (`lines`, `functions`, `branches`, `statements`) become
+ * one `global` entry; a quoted key whose value is an object becomes a per-path
+ * entry. Metric name → floor is read from the source, so no threshold number is
+ * transcribed into this spec.
+ *
+ * @returns The global floors and every per-path floor.
+ */
+function coverageThresholdsOf(): CoverageThreshold[] {
+  const coverage = bracedBlockAfter(
+    readRepositoryFile(VITEST_CONFIG),
+    /coverage\s*:\s*\{/u,
+    "`coverage: { … }` block"
+  );
+  const thresholds = bracedBlockAfter(
+    coverage,
+    /thresholds\s*:\s*\{/u,
+    "`coverage.thresholds: { … }` block"
+  );
+
+  const global = new Map<string, number>();
+  const perPath: CoverageThreshold[] = [];
+
+  for (const match of thresholds.matchAll(THRESHOLD_ENTRY)) {
+    const scope = match.at(1) ?? match.at(2);
+    if (scope === undefined) {
+      continue;
+    }
+
+    const body = match.at(3);
+    const floor = match.at(4);
+    if (floor !== undefined) {
+      global.set(scope, Number(floor));
+      continue;
+    }
+    if (body === undefined) {
+      continue;
+    }
+
+    const metrics = new Map<string, number>();
+    for (const metric of body.matchAll(THRESHOLD_METRIC)) {
+      const name = metric.at(1);
+      const amount = metric.at(2);
+      if (name !== undefined && amount !== undefined) {
+        metrics.set(name, Number(amount));
+      }
+    }
+
+    perPath.push({ scope, metrics: Object.fromEntries(metrics) });
+  }
+
+  if (global.size === 0 || perPath.length === 0) {
+    throw new Error(
+      `${VITEST_CONFIG}'s coverage.thresholds block parsed no global floor and no per-path floor`
+    );
+  }
+
+  return [{ scope: "global", metrics: Object.fromEntries(global) }, ...perPath];
+}
+
+/**
+ * The names the README may use for one threshold scope.
+ *
+ * The config keys are repository paths (`apps/web/src/server/domain/**`); the
+ * guide names the same directories without the prefix, so both the path minus
+ * its glob and its last two segments are accepted — a rewrite may name either.
+ *
+ * @param scope - One `coverage.thresholds` key.
+ * @returns The tokens a paragraph may carry to name that scope.
+ */
+function scopeTokensOf(scope: string): string[] {
+  const path = scope.replace(/\/?\*+$/u, "");
+  const leaf = path.split("/").slice(-2).join("/");
+
+  return path === leaf ? [path] : [path, leaf];
+}
+
+describe("README variable-reference values", () => {
+  it("states each variable's local value as .env.example declares it", () => {
+    const rows = variableRowsOf(README);
+    const listed = new Set(rows.map((row) => row.key));
+    const unlisted = ENV_EXAMPLE_KEYS.filter((key) => !listed.has(key));
+
+    expect(
+      unlisted,
+      `README.md's variable tables have no row for these .env.example keys: ${unlisted.join(", ")}`
+    ).toEqual([]);
+
+    const mismatched = rows.flatMap((row) => {
+      const declared = ENV_EXAMPLE[row.key];
+      if (row.valueCell === undefined) {
+        return [];
+      }
+      if (row.valueCell === NOT_SET_LOCALLY) {
+        return declared === undefined || declared === ""
+          ? []
+          : [`${row.key}: README.md prints ${NOT_SET_LOCALLY}, .env.example sets \`${declared}\``];
+      }
+
+      const stated = /^`(.*)`$/u.exec(row.valueCell)?.at(1) ?? row.valueCell;
+      return declared === stated
+        ? []
+        : [
+            `${row.key}: README.md prints \`${stated}\`, .env.example sets \`${declared ?? "nothing"}\``,
+          ];
+    });
+
+    expect(
+      mismatched,
+      `README.md's variable values disagree with .env.example:\n  ${mismatched.join("\n  ")}`
+    ).toEqual([]);
+  });
+});
+
+describe("README workflow census", () => {
+  it("names exactly the workflow files that live in .github/workflows", () => {
+    const onDisk = workflowFilesOnDisk();
+    const named = workflowNamesIn(README);
+
+    const missing = onDisk.filter((name) => !named.includes(name));
+    expect(
+      missing,
+      `README.md never names these .github/workflows files: ${missing.join(", ")}`
+    ).toEqual([]);
+
+    const phantom = named.filter(
+      (name) => !onDisk.includes(name) && !existsSync(resolve(REPO_ROOT, name))
+    );
+    expect(
+      phantom,
+      `README.md names these workflow files that .github/workflows does not carry: ${phantom.join(", ")}`
+    ).toEqual([]);
+  });
+});
+
+describe("README coverage thresholds", () => {
+  it("states the coverage floors vitest.config.ts enforces", () => {
+    const paragraphs = withoutFencedCodeBlocks(README).split(/\n{2,}/u);
+    const coverageParagraphs = paragraphs.filter((paragraph) => /coverage/iu.test(paragraph));
+
+    const unstated: string[] = [];
+
+    for (const threshold of coverageThresholdsOf()) {
+      const stating =
+        threshold.scope === "global"
+          ? coverageParagraphs
+          : paragraphs.filter((paragraph) =>
+              scopeTokensOf(threshold.scope).some((token) => paragraph.includes(token))
+            );
+
+      const metricsByFloor = new Map<number, string[]>();
+      for (const [metric, floor] of Object.entries(threshold.metrics)) {
+        metricsByFloor.set(floor, [...(metricsByFloor.get(floor) ?? []), metric]);
+      }
+
+      for (const [floor, metricNames] of metricsByFloor) {
+        const stated = `${String(floor)}%`;
+        if (!stating.some((paragraph) => paragraph.includes(stated))) {
+          unstated.push(`${threshold.scope} (${metricNames.join(", ")}) sets ${stated}`);
+        }
+      }
+    }
+
+    expect(
+      unstated,
+      `README.md does not state these coverage floors from vitest.config.ts: ${unstated.join("; ")}`
+    ).toEqual([]);
   });
 });
