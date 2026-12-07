@@ -4,7 +4,7 @@
 - **Card:** OP-101 follow-up (process/ADR) — record the ADR-number guard's contract and scope boundary (`t_2ae626e9`, orchestrator; raised by the review of `t_8675b675`, OP-96 R-1, PR [#229](https://github.com/yahodu/openpic-webapp/pull/229))
 - **Relates to:** [ADR-0300](ADR-0300-adr-number-range-allocation-policy.md) (the policy this guard is the mechanical backstop for), [ADR-0128](ADR-0128-op96-green-review-signoff.md) (the OP-96 integration renumber), [ADR-0133](ADR-0133-op96-f1-f4-round2-red.md) (a cross-lane allocation settled by card `t_cf0b1f77`), [ADR-0143](ADR-0143-op96-flush-overlap-single-send-green.md) / [ADR-0145](ADR-0145-op96-f1-unrecorded-flush-bound-green.md) (the collisions the policy ends)
 - **Schema:** n/a · **Contract:** n/a (test-only tooling; no application code)
-- **Implementation:** `apps/web/src/test/helpers/` — `adr-numbering.ts` (barrel; invariants i–ii), `adr-lane-ranges.ts` (iii), `adr-source-references.ts` (iv, and §12's measured-count provenance clause), `adr-consumers.ts` (v), `adr-record-links.ts` (vi), `adr-item-sections.ts` (vii), `adr-gate-conditions.ts` (viii), shared report shapes in `adr-guard-types.ts` · **Spec:** `apps/web/src/test/unit/` — `adr-numbering.test.ts`, `adr-lane-ranges.test.ts`, `adr-source-references.test.ts`, `adr-consumers.test.ts`, `adr-record-links.test.ts`, `adr-item-sections.test.ts`, `adr-gate-conditions.test.ts`
+- **Implementation:** `apps/web/src/test/helpers/` — `adr-numbering.ts` (barrel; invariants i–ii), `adr-lane-ranges.ts` (iii), `adr-source-references.ts` (iv, and §12's measured-count provenance clause), `adr-consumers.ts` (v), `adr-record-links.ts` (vi), `adr-item-sections.ts` (vii), `adr-gate-conditions.ts` (viii), `adr-gate-rule-parity.ts` (ix), `adr-pool-cells.ts` (x), shared report shapes in `adr-guard-types.ts` · **Spec:** `apps/web/src/test/unit/` — `adr-numbering.test.ts`, `adr-lane-ranges.test.ts`, `adr-source-references.test.ts`, `adr-consumers.test.ts`, `adr-record-links.test.ts`, `adr-item-sections.test.ts`, `adr-gate-conditions.test.ts`, `adr-gate-rule-parity.test.ts`, `adr-pool-cells.test.ts`
 
 ## Context
 
@@ -32,21 +32,22 @@ inherits the _why_, not just the _what_.
 ## Decision
 
 The guard is one module per invariant under `apps/web/src/test/helpers/`, behind
-the frozen barrel `adr-numbering.ts` (§10). It enforces **nine mechanical
+the frozen barrel `adr-numbering.ts` (§10). It enforces **ten mechanical
 invariants**, and its boundary is fixed. This table is the list's one home: each
 row names the module that implements the invariant and the spec that pins it.
 
-| #      | Invariant                                                                               | Code                                                               | Module                     | Spec                            |
-| ------ | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------- | ------------------------------- |
-| (i)    | No two in-scope files share an `ADR-NNNN` prefix                                        | `checkAdrNumbers`                                                  | `adr-numbering.ts`         | `adr-numbering.test.ts`         |
-| (ii)   | Every in-scope `ADR-*.md` name is well-formed                                           | `checkAdrNumbers`, `parseAdrNumber`                                | `adr-numbering.ts`         | `adr-numbering.test.ts`         |
-| (iii)  | Ledger ranges are disjoint, and a range-shaped row that does not parse is reported (§6) | `parseLaneRanges`, `checkAdrDirectory`                             | `adr-lane-ranges.ts`       | `adr-lane-ranges.test.ts`       |
-| (iv)   | Every in-source `ADR-NNNN` reference resolves to a record (§8)                          | `checkSourceAdrReferences`, `checkRepositoryAdrReferences`         | `adr-source-references.ts` | `adr-source-references.test.ts` |
-| (v)    | Every citation of a declaring record names the citing file (§9)                         | `checkSourceAdrConsumers`, `checkRepositoryAdrConsumers`           | `adr-consumers.ts`         | `adr-consumers.test.ts`         |
-| (vi)   | Every markdown link target inside a record resolves (§7)                                | `checkAdrRecordLinks`, `checkRepositoryAdrLinks`                   | `adr-record-links.ts`      | `adr-record-links.test.ts`      |
-| (vii)  | Every `§N item M` citation of an ADR-0300 item names the section that holds that item   | `checkItemSectionCitations`, `checkRepositoryItemSectionCitations` | `adr-item-sections.ts`     | `adr-item-sections.test.ts`     |
-| (viii) | A stated count of the merge-gate conditions equals its `G1…Gk` enumeration (§11)        | `checkGateConditionCounts`, `checkRepositoryGateConditionCounts`   | `adr-gate-conditions.ts`   | `adr-gate-conditions.test.ts`   |
-| (ix)   | Both files state one G2 rule, and §9.1 keeps the run-id read (§13)                      | `checkGateRuleParity`, `checkRepositoryGateRuleParity`             | `adr-gate-rule-parity.ts`  | `adr-gate-rule-parity.test.ts`  |
+| #      | Invariant                                                                                                        | Code                                                               | Module                     | Spec                            |
+| ------ | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------- | ------------------------------- |
+| (i)    | No two in-scope files share an `ADR-NNNN` prefix                                                                 | `checkAdrNumbers`                                                  | `adr-numbering.ts`         | `adr-numbering.test.ts`         |
+| (ii)   | Every in-scope `ADR-*.md` name is well-formed                                                                    | `checkAdrNumbers`, `parseAdrNumber`                                | `adr-numbering.ts`         | `adr-numbering.test.ts`         |
+| (iii)  | Ledger ranges are disjoint, and a range-shaped row that does not parse is reported (§6)                          | `parseLaneRanges`, `checkAdrDirectory`                             | `adr-lane-ranges.ts`       | `adr-lane-ranges.test.ts`       |
+| (iv)   | Every in-source `ADR-NNNN` reference resolves to a record (§8)                                                   | `checkSourceAdrReferences`, `checkRepositoryAdrReferences`         | `adr-source-references.ts` | `adr-source-references.test.ts` |
+| (v)    | Every citation of a declaring record names the citing file (§9)                                                  | `checkSourceAdrConsumers`, `checkRepositoryAdrConsumers`           | `adr-consumers.ts`         | `adr-consumers.test.ts`         |
+| (vi)   | Every markdown link target inside a record resolves (§7)                                                         | `checkAdrRecordLinks`, `checkRepositoryAdrLinks`                   | `adr-record-links.ts`      | `adr-record-links.test.ts`      |
+| (vii)  | Every `§N item M` citation of an ADR-0300 item names the section that holds that item                            | `checkItemSectionCitations`, `checkRepositoryItemSectionCitations` | `adr-item-sections.ts`     | `adr-item-sections.test.ts`     |
+| (viii) | A stated count of the merge-gate conditions equals its `G1…Gk` enumeration (§11)                                 | `checkGateConditionCounts`, `checkRepositoryGateConditionCounts`   | `adr-gate-conditions.ts`   | `adr-gate-conditions.test.ts`   |
+| (ix)   | Both files state one G2 rule, and §9.1 keeps the run-id read (§13)                                               | `checkGateRuleParity`, `checkRepositoryGateRuleParity`             | `adr-gate-rule-parity.ts`  | `adr-gate-rule-parity.test.ts`  |
+| (x)    | Every pool-mirror `Next free` cell agrees, and the agreed cursor is greater than the highest record number (§14) | `parsePoolCells`, `checkPoolCells`, `checkRepositoryPoolCells`     | `adr-pool-cells.ts`        | `adr-pool-cells.test.ts`        |
 
 The sections below follow the order the checks were added, not the numeric order.
 
@@ -437,8 +438,8 @@ table above.
   logic, so it never imports an invariant module.
 - `adr-lane-ranges.ts` (iii), `adr-source-references.ts` (iv), `adr-consumers.ts`
   (v), `adr-record-links.ts` (vi), `adr-item-sections.ts` (vii),
-  `adr-gate-conditions.ts` (viii) and `adr-gate-rule-parity.ts` (ix) each own
-  exactly one invariant.
+  `adr-gate-conditions.ts` (viii), `adr-gate-rule-parity.ts` (ix) and
+  `adr-pool-cells.ts` (x) each own exactly one invariant.
 - The guard family's two `fs` call sites (`readDirectoryEntries`,
   `readTextFile`) and the tree walk (`collectSourceFiles`) live in
   `adr-source-references.ts`; the other readers import them, so the security
@@ -823,6 +824,106 @@ PR." — reds exactly one case, the trunk case, with
 `rule-drift docs/CONVENTIONS.md:188 "A lander that relies on this quotes both run ids in the PR."`
 (`1 failed | 12 passed (13)`); restoring the bytes byte-identically
 (`sha256 2894845c…`, the pre-probe hash) reads `13 passed (13)` again.
+
+This section mints no ADR number, adds no `docs/adr/README.md` row and does not
+move the `Next free` cell.
+
+### 14. The pool-mirror cursor invariant (x) (2026-12-07, PR [#1106](https://github.com/yahodu/openpic-webapp/pull/1106))
+
+ADR numbers are drawn per lane from the closed ranges of the ledger's
+`### Reserved ranges` table, and every number above each lane's block is drawn
+from the open-ended `unallocated (future lanes)` pool. That pool has **one**
+cursor, and the table publishes it in four mirror cells: the
+`board-wide / process (orchestrator)` row, the `OP-129 attendee identity lane`
+row, the `OP-136 jobs lane` row and the pool row itself. `docs/CONVENTIONS.md`
+§9.1's **G7** merge gate reads those cells as the pool state. Nothing read them
+before this invariant: `adr-lane-ranges.ts` parses a row's **range** cell, and a
+`Next free` cell was only ever read as a cell-shaped thing — invariant (iii)'s
+spec pins that a lone `Next free` cell is not a range.
+
+**The drift it catches.** The `1026` record is a **pool draw** of `1026`: its
+§Number and its ledger note both said the four mirror cells advance
+`1026` → `1027`, and the pin's docs commit carried `docs/adr/README.md` verbatim
+with no cell moved. At that trunk the four cells still read `1026` while the
+`1026` record existed, so the pool's published next value was a number already
+consumed. No `adr-*` guard read those cells, so the family stayed green — which
+is what this invariant closes: on the drift re-injected below, twelve of the
+thirteen `adr-*` specs stay green and only this one reds.
+
+**The selector is structural, never a list.** A **pool-shaped row** is a
+reserved-range row whose `Next free` value is **greater than its closed range
+end**, plus the open-ended `` `0799`+ (20 per lane, in order) `` row. A normal
+lane row — `0146`–`0179` with `Next free` `0149`, or `0760`–`0779` with `0779` —
+is not pool-shaped and is not read, so the table can grow and re-order without
+changing the selector, and no holder name and no line number is hardcoded. A
+`Next free` cell is read only as exactly one backticked four-digit number; an
+annotated cell (`… (drawn by OP-1026)`) is not read. A row whose range cell is
+neither a closed ascending pair nor the open-ended pool cell is skipped, and the
+row shape requires a leading `|`, exactly as invariant (iii) reads it, so the two
+guards read one another's rows.
+
+1. **Agreement.** Every pool-shaped row carries the **same** value — one pool, one
+   cursor. The agreed cursor is the rows' **maximum**, not a majority and not the
+   first row: a cursor only moves forward, so a cell below the maximum is the one
+   a partial edit left behind, and the maximum is what the next draw reads. The
+   choice is also what makes the report independent of row order. One
+   `pool-cell-disagreement` issue per row below the cursor.
+2. **No lag.** That agreed cursor is **strictly greater** than the highest
+   `ADR-NNNN-*.md` number in `docs/adr/` (`V > max(records)`), i.e. the cell
+   publishes the _next_ free number and not a consumed one. The drift above
+   violated exactly this (`1026 > 1026` is false). One `pool-cell-lag` issue per
+   row **carrying** the cursor — each such cell is a number a reader copies — and
+   a row _below_ the cursor is rule 1's report, not repeated as a lag, so one
+   partial edit yields one class of failure.
+
+**Over-advance is deliberately not pinned.** There is no `cursor === max + 1`
+rule: ADR-1001 legitimately advanced `1000` → `1002` while two lanes still held
+`1000`, so a skipped number is a legal draw and a rule against it would red a
+decision the policy allows. Rule 2's inequality is the whole of the lag test.
+
+**The one deviation from §2: `ok` is non-vacuous.** This module returns
+`ok = rows.length > 0 && issues.length === 0`, not §2's
+`ok === (issues.length === 0)`. A ledger read with **no** pool-shaped row is a
+**failure**, because a selector that silently stopped selecting — a re-formatted
+cell, a changed row shape, a truncated read — would otherwise report a clean pool
+while reading nothing: `cursor` is `null` and the report is not ok. The same
+reason makes the pure check **throw** on an empty record set, because a lag rule
+over a record set it never read cannot fail and so must not pass. This is the
+shape §10's rule for a new invariant takes — a module, its spec and a table row —
+with the report semantics this invariant needs instead of §2's.
+
+**The exact census, and why it is an equality here.** The real-tree case pins
+**four** rows — three closed (`board-wide / process (orchestrator)`, `OP-129
+attendee identity lane`, `OP-136 jobs lane`) and one open-ended (`unallocated
+(future lanes)`) — and every one of them reads `1027` against a highest record
+number of `1026`. The count is an equality, not the floor §7 and §12 use, and
+that is deliberate: a **partial** silent non-selection is exactly what it catches
+(one cell re-formatted out of the `Next free` shape leaves three rows, and both
+rules then hold vacuously), and a legitimate fifth pool-shaped row is meant to
+red here and be re-pinned in the PR that adds it. The value itself is not
+fossilised: `cursor > highestRecord`, both derived from the tree, so the next ADR
+mint and the cell advance that must accompany it land in one commit.
+
+**Measured at `0fa5dfa8`, reproduced by the reviewer who registered this row:**
+
+- clean tree: the spec `18 passed (18)`, the real-tree case alone
+  `1 passed | 17 skipped (18)`, the family `13 files / 499 passed (499)`;
+- the four cells set back to `1026` (uncommitted): the spec
+  `1 failed | 17 passed (18)`, its real-tree case reporting four `pool-cell-lag`
+  messages that name README lines 43 / 74 / 76 / 80 and both values — and the
+  whole family `13 files / 1 failed | 498 passed (499)`, so twelve other `adr-*`
+  specs stay green on the drift this invariant exists for;
+- only line 76 (`OP-136 jobs lane`) set to `1026`: `2 failed | 16 passed (18)`,
+  rule 1's message reading
+  ``OP-136 jobs lane (README line 76) reads `1026`, not the pool's agreed `1027` (one pool, one cursor)``;
+- `docs/adr/README.md` restored byte-identically to
+  `sha256 3b5ce7911c71ea8a0c8171f8c5e8426a06a495b3cfdfb5c751414abc7f5536af`,
+  back to `18 passed (18)`.
+
+**Review round 1 (artifact lens): APPROVED WITH FINDINGS at `0fa5dfa8`; the only
+finding was this missing registration.** The guard landed on PR
+[#1106](https://github.com/yahodu/openpic-webapp/pull/1106) with no `docs/` byte,
+by its card's constraint, so its contract lives here from this section onward.
 
 This section mints no ADR number, adds no `docs/adr/README.md` row and does not
 move the `Next free` cell.
