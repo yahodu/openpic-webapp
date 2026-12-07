@@ -1,4 +1,4 @@
-# ADR-0290 — clear main's 15 Dependabot alerts with four range-scoped `overrides:` entries, without bumping a direct dependency
+# ADR-0290 — clear main's 19 Dependabot alerts with four range-scoped `overrides:` entries, without bumping a direct dependency
 
 - **Status:** Accepted · **Date:** 2026-12-07
 - **Card:** OP-101 follow-up (SECURITY/DEPS) `t_fd239f29` · **Branch:** `OP-101-task-bump-advisories` · **Worktree:** `/root/openpic/openpic-webapp/.worktrees/t_fd239f29`
@@ -9,8 +9,9 @@
 ## Context
 
 Measured on `main` at `391f7758` with
-`gh api repos/yahodu/openpic-webapp/dependabot/alerts?state=open`: **15 open
-alerts** — 1 critical, 10 high, 4 moderate — against four package names. All but
+`gh api repos/yahodu/openpic-webapp/dependabot/alerts?state=open`: **19 open
+alerts** (re-counted 2026-12-07 from the `fixed` alerts in this change's fix
+window) — 1 critical, 10 high, 8 medium — against four package names. All but
 `follow-redirects` are `development` scope, and `pnpm audit --prod
 --audit-level=moderate` was already green. Per ADR-0301 the dev toolchain is
 audited by the non-blocking `audit-dev` job, and per ADR-0313 that job's
@@ -25,8 +26,8 @@ The vulnerable resolutions and the fix each needs:
 | ------------------- | -------- | ------------------------- | ------------------- | ----------- |
 | `cross-spawn`       | `7.0.6`  | `< 7.1.0` (×2), `< 7.1.1` | `7.1.0` / `7.1.1`   | development |
 | `follow-redirects`  | `1.16.1` | `>= 1.16.0 <= 1.16.1`     | `1.16.2`            | runtime     |
-| `undici` (6.x line) | `6.29.0` | `< 6.29.1` (×4)           | `6.29.1`            | development |
-| `undici` (7.x line) | `7.30.0` | `< 7.30.1` (×5)           | `7.30.1`            | development |
+| `undici` (6.x line) | `6.29.0` | `< 6.29.1` (×5)           | `6.29.1`            | development |
+| `undici` (7.x line) | `7.30.0` | `< 7.30.1` (×8)           | `7.30.1`            | development |
 | `minimatch`         | `10.2.6` | `< 11.0.1`, `<= 11.0.7`   | `11.0.1` / `11.0.8` | development |
 
 Three properties of the tree decide the shape of the fix:
@@ -35,7 +36,7 @@ Three properties of the tree decide the shape of the fix:
   (`eslint`, `execa` at `^7.0.x`), `undici` (`@actions/http-client` at
   `^6.23.0`, `@semantic-release/github` at `^7.0.0`) and `follow-redirects`
   (`mongodb-memory-server-core` at `^1.15.6`). Only the pinned lockfile entry
-  was stale, so a lockfile refresh alone would clear those 13 alerts — but a
+  was stale, so a lockfile refresh alone would clear those 17 alerts — but a
   refresh is not sticky: the next unrelated `pnpm install` that re-resolves a
   parent re-pins the same vulnerable version and the alert returns.
 - **`minimatch` is different.** The whole `10.x` line is vulnerable (patched at
@@ -85,7 +86,7 @@ unit suite exercise that path and stay green.
 
 - `pnpm audit --audit-level=moderate` and `pnpm audit --prod
 --audit-level=moderate` both read **`No known vulnerabilities found`** on the
-  head, and all 15 Dependabot alerts are closed by the resolution rather than
+  head, and all 19 Dependabot alerts are closed by the resolution rather than
   dismissed, so the repository carries no suppression reason to review later.
 - `typescript-eslint` stays at `8.71.0`; the 23 new rule findings that `8.74.0`
   surfaces are deferred to a lint-cleanup card, not hidden. The `minimatch`
@@ -107,7 +108,7 @@ typecheck` clean, `pnpm format:check` clean.
 
 ## Alternatives
 
-- **`pnpm update` with no override.** Clears 13 of 15 alerts today and cannot
+- **`pnpm update` with no override.** Clears 17 of 19 alerts today and cannot
   clear `minimatch` at all; the entries drift back on the next re-resolve of a
   parent, so the card would be re-opened by Dependabot each time.
 - **Raise `typescript-eslint` to `8.74.0`.** Gets `minimatch@^11` from upstream
