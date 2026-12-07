@@ -159,7 +159,7 @@ bounded one.
 
 ## Measurement
 
-All counts are at the pin head `9945fc29` (the commit that carries both specs; the
+All counts are at the pin head `77e5bb22` (the commit that carries both specs; the
 only later change is this record and its ledger row).
 
 - **Honest RED, both files:** `Test Files 2 failed (2) | Tests 9 failed | 37 passed (46)`,
