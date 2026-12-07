@@ -168,7 +168,12 @@ export interface RedeliveryRow extends RedeliveryTarget {
   readonly digestBucketId?: ObjectIdValue | null;
 }
 
-/** Write a row's `lastError` transition after a failed redelivery. */
+/**
+ * Write a row's `lastError` transition after a failed redelivery.
+ *
+ * The row leaves `deferred`, so `until` is cleared here too (§9.5, ADR-1012 D2:
+ * non-null only on a `deferred` row).
+ */
 function recordFailure(
   db: Db,
   id: ObjectIdValue,
@@ -180,7 +185,7 @@ function recordFailure(
     .collection(COLLECTIONS.dispatches)
     .updateOne(
       { _id: id },
-      { $set: { status: "failed", attempts, failedAt: now, lastError: failure } }
+      { $set: { status: "failed", attempts, failedAt: now, lastError: failure, until: null } }
     );
 }
 
@@ -214,7 +219,9 @@ function creditDigestBucket(db: Db, bucketId: ObjectIdValue, now: Date): Promise
  * quiet-hours release always act identically on a row — they differ only in
  * *which* rows they select). Re-resolves the destination, rebuilds the message
  * from the persisted copy, classifies the outcome and writes `sent`/`failed`
- * with the incremented `attempts`. A digest flush's `failed` row (`digestBucketId`)
+ * with the incremented `attempts`. Both transitions clear `until` (§9.5,
+ * ADR-1012 D2: non-null only on a `deferred` row), because the row leaves the
+ * quiet-hours window either way. A digest flush's `failed` row (`digestBucketId`)
  * additionally credits its bucket on success (F1c-r2, ADR-0141).
  *
  * @param db - The database handle.
@@ -271,6 +278,7 @@ export async function redeliverDispatchRow(
           attempts,
           sentAt: now,
           lastError: null,
+          until: null,
           providerRef: {
             provider: "transport",
             env: getAppEnv(),

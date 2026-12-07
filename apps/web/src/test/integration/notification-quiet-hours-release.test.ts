@@ -1,17 +1,22 @@
 import { ObjectId, type Db } from "mongodb";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { GET as listDispatches } from "@/app/api/v1/admin/notification-dispatches/route";
 import { memoryMessageTransport } from "@/server/adapters/memory-message-transport";
+import { TransportError } from "@/server/adapters/transport-error";
 import { COLLECTIONS } from "@/server/db/collections";
 import { ensureIndexes } from "@/server/db/indexes";
 import { closeMongoClient } from "@/server/db/mongo";
 import { runNotificationFanOut, type RecipientRepository } from "@/server/notifications/fan-out";
+import type { MessageTransport } from "@/server/notifications/message-transport";
 import { invalidateNotificationTypeCache } from "@/server/notifications/notification-type-cache";
 import { SEED_NOTIFICATION_TEMPLATES } from "@/server/notifications/notification-templates.values";
 import { SEED_NOTIFICATION_TYPES } from "@/server/notifications/notification-types.values";
 import { releaseDeferredDispatches } from "@/server/notifications/quiet-hours-release";
 import { fixedClock } from "@/server/runtime/clock";
 
+import { adminRequest, signInPlatformAdmin } from "../helpers/admin-session";
+import { startTestApp } from "../helpers/authed-app";
 import {
   createTestDb,
   MONGO_READY_HOOK_TIMEOUT_MS,
@@ -85,6 +90,16 @@ interface StoredDispatch {
   readonly status?: unknown;
   readonly skipReason?: unknown;
   readonly until?: unknown;
+}
+
+/** The admin ledger envelope, narrowed to the fields the wire case reads (§9.5). */
+interface ServedDispatchList {
+  readonly data: ReadonlyArray<{
+    readonly userId: string | null;
+    readonly channel: string;
+    readonly status: string;
+    readonly until: string | null;
+  }>;
 }
 
 beforeAll(async () => {
@@ -261,6 +276,123 @@ describe("quiet-hours release cron (I5)", () => {
       expect(transport.outbox[0]?.channel).toBe("email");
       expect((await emailDispatch(test.db))?.status).toBe("sent");
     });
+  });
+
+  /**
+   * F1 — §9.5's `until` invariant survives the release sweep.
+   *
+   * Contract §9.5 (and ADR-1012 D2) say `until` is an ISO-8601 instant or
+   * `null`, non-null **only** on a `deferred` row. Releasing a deferral moves
+   * the row out of `deferred` through two separate writes — `sent` in
+   * `redeliverDispatchRow`'s success arm and `failed` in `recordFailure` — so
+   * both arms must clear `until`; a fix that clears one is exactly the
+   * near-miss this pair catches. The wire case reads the same row back over the
+   * published admin ledger, because §9.5 is a statement about the served row,
+   * not only about the document.
+   */
+  it("F1-a: a released deferral is stored sent with until cleared", async () => {
+    await withTestDb(async (test) => {
+      const recipient = newUserId();
+      const actor = newUserId();
+      await seedQuietRecipient(test.db, recipient);
+
+      const transport = memoryMessageTransport();
+      await fanOutAt(test.db, transport, recipient, actor, INSIDE);
+
+      const outcome = await releaseDeferredDispatches({
+        db: test.db,
+        clock: fixedClock(WINDOW_END),
+        transport,
+        limit: 100,
+      });
+      expect(outcome.affected).toBe(1);
+      expect(transport.outbox).toHaveLength(1);
+
+      const row = await emailDispatch(test.db);
+      expect(row?.status).toBe("sent");
+      // §9.5: non-null only on a `deferred` row — a released row must not
+      // keep the window end it was deferred until.
+      expect(row?.until).toBeNull();
+    });
+  });
+
+  it("F1-b: a deferral whose release fails is stored failed with until cleared", async () => {
+    await withTestDb(async (test) => {
+      const recipient = newUserId();
+      const actor = newUserId();
+      await seedQuietRecipient(test.db, recipient);
+
+      // The fan-out itself never sends a deferred row, so a rejecting
+      // transport records the deferral exactly like the happy path.
+      const outbox = memoryMessageTransport();
+      await fanOutAt(test.db, outbox, recipient, actor, INSIDE);
+
+      const rejecting: MessageTransport = {
+        verifyWebhook: () => false,
+        send: () =>
+          Promise.reject(
+            new TransportError("quiet-hours release rejected the message", {
+              retryable: true,
+              code: "http",
+              status: 503,
+            })
+          ),
+      };
+
+      const outcome = await releaseDeferredDispatches({
+        db: test.db,
+        clock: fixedClock(WINDOW_END),
+        transport: rejecting,
+        limit: 100,
+      });
+      expect(outcome.affected).toBe(0);
+      expect(outcome.errors).toBe(1);
+
+      const row = await emailDispatch(test.db);
+      expect(row?.status).toBe("failed");
+      // The `failed` arm is a second write: clearing `until` on the success
+      // arm alone still leaves this row contradicting §9.5.
+      expect(row?.until).toBeNull();
+    });
+  });
+
+  it("F1-c: GET /admin/notification-dispatches serves the released row with until null", async () => {
+    const app = await startTestApp({ prefix: "op147-until-wire" });
+    try {
+      const caller = await signInPlatformAdmin(app, "op147-until-wire");
+      const recipient = newUserId();
+      await seedCatalogue(app.db);
+      await seedQuietRecipient(app.db, recipient);
+
+      const transport = memoryMessageTransport();
+      await fanOutAt(app.db, transport, recipient, newUserId(), INSIDE);
+      const outcome = await releaseDeferredDispatches({
+        db: app.db,
+        clock: fixedClock(WINDOW_END),
+        transport,
+        limit: 100,
+      });
+      expect(outcome.affected).toBe(1);
+
+      const response = await listDispatches(
+        adminRequest(`/api/v1/admin/notification-dispatches?userId=${recipient}&status=sent`, {
+          method: "GET",
+          cookie: caller.cookie,
+        })
+      );
+      expect(response.status).toBe(200);
+
+      const body = (await response.json()) as ServedDispatchList;
+      const served = body.data.find(
+        (row): boolean => row.userId === recipient && row.channel === "email"
+      );
+      expect(served?.status).toBe("sent");
+      // The §9.5 invariant is published: the released row's `until` is served
+      // as `null`, not as the window end it was deferred until.
+      expect(served?.until).toBeNull();
+    } finally {
+      await app.cleanup();
+    }
   });
 });
 
