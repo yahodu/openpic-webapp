@@ -196,3 +196,14 @@ intended direction of the change: the field is now part of the response.
 - The admin UI.
 - A readiness/latency statement about the `dispatches_status_until_deferred`
   index, which ADR-0124 already scopes.
+
+## Correction recorded after the merge (docs-only)
+
+Two statements in the header and in §Assumptions item 6 are a snapshot of the cut, not of the landed
+state, and are corrected here without editing those historical sentences:
+
+- `Consumes: 1012` is unchanged and stays unique in the merged ledger. The allocation prose is stale:
+  at the merged head the four pool-mirror `Next free` cells read `1024`, and `1013`/`1014` are on the
+  trunk (the OP-145 lane), not on this branch's base. Nothing was lowered at any point.
+- The PR's base was **`main`**, not the OP-147 lane branch: the lane squash-merged before this head was
+  rebased, so the record merged on its own. §Assumptions item 6 describes the pre-rebase intent.
