@@ -4620,8 +4620,10 @@ export interface NotificationDispatch {
   typeKey: string;
   channelGroup: ChannelGroup;
   channel: ResolvedChannel;
-  status: "queued" | "sent" | "delivered" | "failed" | "skipped" | "bounced";
+  status: "queued" | "sent" | "delivered" | "failed" | "skipped" | "bounced" | "deferred";
   skipReason: SkipReason | null;
+  /** Quiet-hours window end a `deferred` row is released after; null on every other status. */
+  until: IsoDateTime | null;
   contactHashPrefix: string;
   templateVersion: number | null;
   dedupeKey: string | null;
