@@ -1,3 +1,9 @@
+## [1.108.2](https://github.com/yahodu/openpic-webapp/compare/v1.108.1...v1.108.2) (2026-12-07)
+
+### Bug Fixes
+
+- **admin:** OP-147 record a rejected resend, close the summary window and serve a null queuedAt ([#1100](https://github.com/yahodu/openpic-webapp/issues/1100)) ([2b80137](https://github.com/yahodu/openpic-webapp/commit/2b801378ed130f008d5f9e0c341a37d25f8aa514)), closes [#1099](https://github.com/yahodu/openpic-webapp/issues/1099) [#1099](https://github.com/yahodu/openpic-webapp/issues/1099)
+
 ## [1.108.1](https://github.com/yahodu/openpic-webapp/compare/v1.108.0...v1.108.1) (2026-12-07)
 
 ### Bug Fixes
