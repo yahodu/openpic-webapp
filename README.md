@@ -1,13 +1,17 @@
+<div align="center">
+
+<!-- The two middle rows are padded to 55 columns with U+00A0: GitHub centres a
+     fenced block line by line, so equal-length rows keep the glyphs aligned, and
+     Prettier strips ordinary trailing spaces but not no-break ones. -->
+
 ```text
   ██████╗ ██████╗ ███████╗███╗   ██╗██████╗ ██╗ ██████╗
  ██╔═══██╗██╔══██╗██╔════╝████╗  ██║██╔══██╗██║██╔════╝
- ██║   ██║██████╔╝█████╗  ██╔██╗ ██║██████╔╝██║██║
- ██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║██╔═══╝ ██║██║
+ ██║   ██║██████╔╝█████╗  ██╔██╗ ██║██████╔╝██║██║     
+ ██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║██╔═══╝ ██║██║     
  ╚██████╔╝██║     ███████╗██║ ╚████║██║     ██║╚██████╗
   ╚═════╝ ╚═╝     ╚══════╝╚═╝  ╚═══╝╚═╝     ╚═╝ ╚═════╝
 ```
-
-<div align="center">
 
 # OpenPic
 
@@ -105,6 +109,9 @@ URL. The full component map, sequence diagrams and state machines are in
   selfie upload, face-match, personal gallery, originals and downloads.
 - **Notifications** — routing matrix, fan-out, digests, quiet hours, delivery
   retries, in-app feed, unread count, preferences, one-click unsubscribe.
+- **Mobile push** — per-device push-token registration (`/me/push-tokens`) and a
+  WhatsApp reachability probe (`/me/whatsapp-capability:probe`), each behind its
+  own phase switch; only a token's digest is stored.
 - **Compliance and operations** — data-subject requests, consent history,
   retention sweeps, audit logs, health/readiness probes, HMAC-guarded cron
   endpoints, rate limiting, idempotency, ETag and cursor pagination.
@@ -224,30 +231,33 @@ when it is required, and how provider selection fails closed.
   (non-`memory`) backend for all five providers.
 - The test suites need no `.env`: the integration suite starts its own MongoDB
   replica set and builds its own environment, and the e2e launchers do the same.
-- Runtime tunables (limits, windows, feature switches) are **not** environment
-  variables — they are read from the `platformSettings` document.
+- Runtime tunables (limits, windows) are **not** environment variables — they are
+  read from the `platformSettings` document. The two phase switches are the
+  exception: `FEATURE_PUSH` and `FEATURE_WHATSAPP` are environment variables, and
+  only the exact string `true` enables them — anything else answers `404`.
 - Validation happens once, in `apps/web/src/server/config/env.ts`, and a bad
   value refuses to start with the variable name (never its value) in the error.
 - Never commit a real secret — the repo runs a secret scan on every pull request.
 
 ## 📜 Scripts
 
-| Command                      | What it does                                                 |
-| ---------------------------- | ------------------------------------------------------------ |
-| `pnpm dev`                   | Start the API in development mode                            |
-| `pnpm build` / `start`       | Production build (standalone output) / serve it              |
-| `pnpm test`                  | Unit suite, then integration suite                           |
-| `pnpm test:unit`             | Vitest `unit` project — pure logic, validators, guards       |
-| `pnpm test:int`              | Vitest `integration` project — routes, DB, adapters          |
-| `pnpm test:e2e`              | Playwright journeys against a built server                   |
-| `pnpm test:coverage`         | Both Vitest projects with coverage thresholds                |
-| `pnpm typecheck`             | `tsc --noEmit` across the workspace and both packages        |
-| `pnpm lint`                  | ESLint (flat config, includes the local rules)               |
-| `pnpm format`                | Prettier write; `format:check` for the CI form               |
-| `pnpm audit`                 | Dependency audit at `moderate` and above                     |
-| `pnpm db:ensure-indexes`     | Create collections, indexes and TTL indexes                  |
-| `pnpm novu:upsert-workflows` | Push the notification workflow set to Novu                   |
-| `pnpm novu:assert-no-drift`  | Fail when Novu's workflows differ from the repository's copy |
+| Command                      | What it does                                                  |
+| ---------------------------- | ------------------------------------------------------------- |
+| `pnpm dev`                   | Start the API in development mode                             |
+| `pnpm build` / `start`       | Production build (standalone output) / serve it               |
+| `pnpm test`                  | Unit suite, then integration suite                            |
+| `pnpm test:unit`             | Vitest `unit` project — pure logic, validators, guards        |
+| `pnpm test:int`              | Vitest `integration` project — routes, DB, adapters           |
+| `pnpm test:e2e`              | Playwright journeys against a built server                    |
+| `pnpm test:coverage`         | Both Vitest projects with coverage thresholds                 |
+| `pnpm typecheck`             | `tsc --noEmit` across the workspace and both packages         |
+| `pnpm lint`                  | ESLint (flat config, includes the local rules)                |
+| `pnpm format`                | Prettier write; `format:check` for the CI form                |
+| `pnpm check:git-identity`    | Refuse a commit whose git `user.name`/`user.email` is corrupt |
+| `pnpm audit`                 | Dependency audit at `moderate` and above                      |
+| `pnpm db:ensure-indexes`     | Create collections, indexes and TTL indexes                   |
+| `pnpm novu:upsert-workflows` | Push the notification workflow set to Novu                    |
+| `pnpm novu:assert-no-drift`  | Fail when Novu's workflows differ from the repository's copy  |
 
 ## 🧪 Testing
 
