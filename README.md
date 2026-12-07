@@ -1,10 +1,14 @@
 <div align="center">
 
+<!-- The two middle rows are padded to 55 columns with U+00A0: GitHub centres a
+     fenced block line by line, so equal-length rows keep the glyphs aligned, and
+     Prettier strips ordinary trailing spaces but not no-break ones. -->
+
 ```text
   ██████╗ ██████╗ ███████╗███╗   ██╗██████╗ ██╗ ██████╗
  ██╔═══██╗██╔══██╗██╔════╝████╗  ██║██╔══██╗██║██╔════╝
- ██║   ██║██████╔╝█████╗  ██╔██╗ ██║██████╔╝██║██║
- ██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║██╔═══╝ ██║██║
+ ██║   ██║██████╔╝█████╗  ██╔██╗ ██║██████╔╝██║██║     
+ ██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║██╔═══╝ ██║██║     
  ╚██████╔╝██║     ███████╗██║ ╚████║██║     ██║╚██████╗
   ╚═════╝ ╚═╝     ╚══════╝╚═╝  ╚═══╝╚═╝     ╚═╝ ╚═════╝
 ```
