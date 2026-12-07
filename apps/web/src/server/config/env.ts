@@ -448,9 +448,11 @@ export function getAtlasSearchEnabled(): boolean {
  *
  * Kept outside the frozen {@link AppConfig} shape because it is operational
  * wiring (an Upstash URL/token pair and the identity-hashing salt) rather than
- * a deploy contract. The salt is required in production so an operator can
- * rotate it independently of code; outside production it degrades to a stable
- * development default so local/e2e runs behave deterministically.
+ * a deploy contract. The salt is read from `RATE_LIMIT_SALT` and, in every
+ * environment including production, degrades to a stable development default
+ * when the variable is unset, so local/e2e runs behave deterministically. An
+ * operator should set a private value in production: the default is a public
+ * constant, so hashed rate-limit identities can be matched against it.
  */
 export interface RateLimitRuntimeConfig {
   /** The selected backend: `memory` or `redis`. */
