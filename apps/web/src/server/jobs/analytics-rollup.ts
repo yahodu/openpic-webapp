@@ -3,6 +3,11 @@ import { ObjectId as ObjectIdValue } from "mongodb";
 
 import { dateKeySchema } from "@openpic/contracts";
 
+import {
+  PLATFORM_ANALYTICS_METRICS,
+  type PlatformMetric,
+  type PlatformMetricCounts,
+} from "@/server/analytics/platform-metrics";
 import type { AnalyticsMetrics } from "@/server/analytics/totals";
 import { COLLECTIONS } from "@/server/db/collections";
 import { getDb } from "@/server/db/mongo";
@@ -21,6 +26,12 @@ import type { Logger } from "@/server/logging";
  * upserted on `{ "scope.kind", "scope.id", dateKey }` so a rerun of the same day
  * rewrites the same documents instead of appending.
  *
+ * Each row carries the twelve §20.1 counters in `metrics` and, beside them, the
+ * twenty-nine platform counters in `platformMetrics` — the vocabulary the admin
+ * dashboard reads (OP-152, ADR-1023). The two blocks stay separate because
+ * OP-139's suite pins `metrics` to exactly the twelve keys, and a tenant row
+ * keeps both so `top-tenants` can rank a tenant by any platform metric.
+ *
  * The day is the **Asia/Kolkata** calendar day (a fixed `+05:30`): a UTC day
  * would cut a Bangalore evening in half. `?date=YYYY-MM-DD` re-runs any day;
  * absent, the run rolls up the IST day that just closed, so the 02:00 run never
@@ -29,6 +40,15 @@ import type { Logger } from "@/server/logging";
 
 /** The zone every tenant's calendar day is bucketed in (contract §10.2). */
 export const ROLLUP_TIME_ZONE = "Asia/Kolkata";
+
+/**
+ * The Better Auth session collection, read for `usersActive`.
+ *
+ * The address is the one `@/server/me/sessions` and the account-purge job use;
+ * it is repeated here rather than imported so the job keeps no dependency on a
+ * request-serving module.
+ */
+const AUTH_SESSION_COLLECTION = "session";
 
 /** The calendar parts of one instant, in one time zone. */
 interface ZonedParts {
@@ -182,6 +202,7 @@ interface EventImageRow {
 interface SelfieRow {
   readonly tenantId?: unknown;
   readonly eventId?: unknown;
+  readonly profileId?: unknown;
 }
 
 /** One stored `face_matches` row, as far as the rollup reads it. */
@@ -200,6 +221,8 @@ interface AttendeeProfileRow {
 interface DispatchRow {
   readonly tenantId?: unknown;
   readonly eventId?: unknown;
+  readonly channel?: unknown;
+  readonly status?: unknown;
 }
 
 /** One stored `domain_events` row, as far as the rollup reads it. */
@@ -211,16 +234,86 @@ interface DomainEventRow {
 /** One stored `billing_transactions` row, as far as the rollup reads it. */
 interface BillingTransactionRow {
   readonly tenantId?: unknown;
+  readonly kind?: unknown;
   readonly amountMinor?: unknown;
+}
+
+/** One stored `events` row, as far as the rollup reads it. */
+interface EventRow {
+  readonly tenantId?: unknown;
+  readonly startAt?: unknown;
+  readonly endAt?: unknown;
+}
+
+/** One stored `userProfiles` row, as far as the rollup reads it. */
+interface UserProfileRow {
+  readonly primaryTenantId?: unknown;
+}
+
+/** One stored `session` row, as far as the rollup reads it. */
+interface SessionRow {
+  readonly userId?: unknown;
+}
+
+/** One scope's counters: the shipped twelve beside the platform twenty-nine. */
+interface ScopeTotals {
+  readonly metrics: AnalyticsMetrics;
+  readonly platformMetrics: Map<PlatformMetric, number>;
 }
 
 /** The metric counters rolled up so far, keyed by scope. */
 interface RollupTotals {
-  readonly tenants: Map<string, AnalyticsMetrics>;
-  readonly events: Map<string, AnalyticsMetrics>;
-  readonly platform: AnalyticsMetrics;
+  readonly tenants: Map<string, ScopeTotals>;
+  readonly events: Map<string, ScopeTotals>;
+  readonly platform: ScopeTotals;
   scanned: number;
 }
+
+/**
+ * The platform counters each notification channel names, so a channel value is
+ * mapped by one total lookup instead of twelve string comparisons.
+ */
+const CHANNEL_METRICS: ReadonlyMap<
+  string,
+  {
+    readonly sent: PlatformMetric;
+    readonly delivered: PlatformMetric;
+    readonly bounced: PlatformMetric;
+  }
+> = new Map([
+  [
+    "in_app",
+    {
+      sent: "notificationsSentInApp",
+      delivered: "notificationsDeliveredInApp",
+      bounced: "notificationsBouncedInApp",
+    },
+  ],
+  [
+    "email",
+    {
+      sent: "notificationsSentEmail",
+      delivered: "notificationsDeliveredEmail",
+      bounced: "notificationsBouncedEmail",
+    },
+  ],
+  [
+    "sms",
+    {
+      sent: "notificationsSentSms",
+      delivered: "notificationsDeliveredSms",
+      bounced: "notificationsBouncedSms",
+    },
+  ],
+  [
+    "whatsapp",
+    {
+      sent: "notificationsSentWhatsapp",
+      delivered: "notificationsDeliveredWhatsapp",
+      bounced: "notificationsBouncedWhatsapp",
+    },
+  ],
+]);
 
 /** The hex form of an id-shaped value, or `null`. */
 function hexOf(value: unknown): string | null {
@@ -230,15 +323,27 @@ function hexOf(value: unknown): string | null {
   return typeof value === "string" && /^[0-9a-f]{24}$/i.test(value) ? value.toLowerCase() : null;
 }
 
-/** The metrics block of a scope, created on first use. */
-function metricsOf(map: Map<string, AnalyticsMetrics>, key: string): AnalyticsMetrics {
+/** The counters of a scope, created on first use. */
+function scopeOf(map: Map<string, ScopeTotals>, key: string): ScopeTotals {
   const existing = map.get(key);
   if (existing !== undefined) {
     return existing;
   }
-  const created = emptyMetrics();
+  const created: ScopeTotals = { metrics: emptyMetrics(), platformMetrics: new Map() };
   map.set(key, created);
   return created;
+}
+
+/** Add `by` to one platform counter of one scope. */
+function bump(scope: ScopeTotals, metric: PlatformMetric, by = 1): void {
+  scope.platformMetrics.set(metric, (scope.platformMetrics.get(metric) ?? 0) + by);
+}
+
+/** Render a scope's platform counters as the stored block. */
+function platformRecord(scope: ScopeTotals): PlatformMetricCounts {
+  return Object.fromEntries(
+    PLATFORM_ANALYTICS_METRICS.map((metric) => [metric, scope.platformMetrics.get(metric) ?? 0])
+  ) as PlatformMetricCounts;
 }
 
 /**
@@ -247,22 +352,38 @@ function metricsOf(map: Map<string, AnalyticsMetrics>, key: string): AnalyticsMe
  * @param totals - The bucket being filled.
  * @param tenantKey - The row's tenant, or `null` when it carries none.
  * @param eventKey - The row's event, or `null` when it carries none.
- * @param apply - The increments the row contributes, written against a scope's
- *   metrics block (literal fields, so no scope can be miscounted by a key).
+ * @param apply - The increments the row contributes, written against a scope.
+ */
+function applyScopes(
+  totals: RollupTotals,
+  tenantKey: string | null,
+  eventKey: string | null,
+  apply: (scope: ScopeTotals) => void
+): void {
+  if (tenantKey !== null) {
+    apply(scopeOf(totals.tenants, tenantKey));
+  }
+  if (eventKey !== null) {
+    apply(scopeOf(totals.events, eventKey));
+  }
+  apply(totals.platform);
+}
+
+/**
+ * Apply one row's contribution and count it as examined.
+ *
+ * @param totals - The bucket being filled.
+ * @param tenantKey - The row's tenant, or `null` when it carries none.
+ * @param eventKey - The row's event, or `null` when it carries none.
+ * @param apply - The increments the row contributes.
  */
 function countRow(
   totals: RollupTotals,
   tenantKey: string | null,
   eventKey: string | null,
-  apply: (metrics: AnalyticsMetrics) => void
+  apply: (scope: ScopeTotals) => void
 ): void {
-  if (tenantKey !== null) {
-    apply(metricsOf(totals.tenants, tenantKey));
-  }
-  if (eventKey !== null) {
-    apply(metricsOf(totals.events, eventKey));
-  }
-  apply(totals.platform);
+  applyScopes(totals, tenantKey, eventKey, apply);
   totals.scanned += 1;
 }
 
@@ -300,7 +421,7 @@ export async function analyticsRollup(options: RollupRunOptions): Promise<CronRu
   const totals: RollupTotals = {
     tenants: new Map(),
     events: new Map(),
-    platform: emptyMetrics(),
+    platform: { metrics: emptyMetrics(), platformMetrics: new Map() },
     scanned: 0,
   };
 
@@ -313,9 +434,36 @@ export async function analyticsRollup(options: RollupRunOptions): Promise<CronRu
     .toArray()) as unknown as DomainEventRow[];
   for (const row of created) {
     const eventKey = row.subjectRef?.kind === "event" ? hexOf(row.subjectRef.id) : null;
-    countRow(totals, hexOf(row.tenantId), eventKey, (metrics) => {
-      metrics.eventsCreated += 1;
+    countRow(totals, hexOf(row.tenantId), eventKey, (scope) => {
+      scope.metrics.eventsCreated += 1;
+      bump(scope, "eventsCreated");
     });
+  }
+
+  // An event "went live" on the day its window opened and "ended" on the day it
+  // closed, both read from the event's own timetable rather than a status
+  // change (the sweep is what moves the status, and it may run late).
+  const eventRows = (await platform
+    .collection(COLLECTIONS.events)
+    .find(
+      { $or: [{ startAt: inWindow }, { endAt: inWindow }] },
+      { projection: { tenantId: 1, startAt: 1, endAt: 1 } }
+    )
+    .toArray()) as unknown as EventRow[];
+  const insideWindow = (value: unknown): boolean =>
+    value instanceof Date && value.getTime() >= start.getTime() && value.getTime() < end.getTime();
+  for (const row of eventRows) {
+    const tenantKey = hexOf(row.tenantId);
+    if (insideWindow(row.startAt)) {
+      applyScopes(totals, tenantKey, null, (scope) => {
+        bump(scope, "eventsWentLive");
+      });
+    }
+    if (insideWindow(row.endAt)) {
+      applyScopes(totals, tenantKey, null, (scope) => {
+        bump(scope, "eventsEnded");
+      });
+    }
   }
 
   const images = (await platform
@@ -325,28 +473,32 @@ export async function analyticsRollup(options: RollupRunOptions): Promise<CronRu
   for (const row of images) {
     const tenantKey = hexOf(row.tenantId);
     const eventKey = hexOf(row.eventId);
-    countRow(totals, tenantKey, eventKey, (metrics) => {
-      metrics.imagesUploaded += 1;
+    countRow(totals, tenantKey, eventKey, (scope) => {
+      scope.metrics.imagesUploaded += 1;
+      bump(scope, "imagesUploaded");
     });
     if (row.processing?.status === "processed") {
-      countRow(totals, tenantKey, eventKey, (metrics) => {
-        metrics.imagesProcessed += 1;
+      countRow(totals, tenantKey, eventKey, (scope) => {
+        scope.metrics.imagesProcessed += 1;
+        bump(scope, "imagesProcessed");
       });
     }
     if (row.processing?.status === "failed") {
-      countRow(totals, tenantKey, eventKey, (metrics) => {
-        metrics.imagesFailed += 1;
+      countRow(totals, tenantKey, eventKey, (scope) => {
+        scope.metrics.imagesFailed += 1;
+        bump(scope, "imagesFailed");
       });
     }
   }
 
   const selfies = (await platform
     .collection(COLLECTIONS.selfies)
-    .find({ createdAt: inWindow }, { projection: { tenantId: 1, eventId: 1 } })
+    .find({ createdAt: inWindow }, { projection: { tenantId: 1, eventId: 1, profileId: 1 } })
     .toArray()) as unknown as SelfieRow[];
   for (const row of selfies) {
-    countRow(totals, hexOf(row.tenantId), hexOf(row.eventId), (metrics) => {
-      metrics.selfiesUploaded += 1;
+    countRow(totals, hexOf(row.tenantId), hexOf(row.eventId), (scope) => {
+      scope.metrics.selfiesUploaded += 1;
+      bump(scope, "selfiesSubmitted");
     });
   }
 
@@ -373,21 +525,71 @@ export async function analyticsRollup(options: RollupRunOptions): Promise<CronRu
       owners.set(id, profile);
     }
   }
+  const matchedProfiles = new Set<string>();
   for (const row of matches) {
-    const owner = owners.get(hexOf(row.profileId) ?? "");
-    countRow(totals, hexOf(owner?.tenantId), hexOf(owner?.eventId), (metrics) => {
-      metrics.matchesCreated += 1;
+    const profileId = hexOf(row.profileId);
+    if (profileId !== null) {
+      matchedProfiles.add(profileId);
+    }
+    const owner = owners.get(profileId ?? "");
+    countRow(totals, hexOf(owner?.tenantId), hexOf(owner?.eventId), (scope) => {
+      scope.metrics.matchesCreated += 1;
+      bump(scope, "matchesCreated");
+    });
+  }
+
+  // A selfie is "matched" when its own profile has a match row from the same
+  // day, and "no match" otherwise. Matching runs asynchronously, so a selfie
+  // submitted seconds before midnight can be counted unmatched today; the daily
+  // rollup has no later day to revise, and that is the reading it stores.
+  for (const row of selfies) {
+    const matched = matchedProfiles.has(hexOf(row.profileId) ?? "");
+    applyScopes(totals, hexOf(row.tenantId), hexOf(row.eventId), (scope) => {
+      bump(scope, matched ? "selfiesMatched" : "selfiesNoMatch");
     });
   }
 
   const dispatches = (await platform
     .collection(COLLECTIONS.dispatches)
-    .find({ createdAt: inWindow, status: "sent" }, { projection: { tenantId: 1, eventId: 1 } })
+    .find(
+      { createdAt: inWindow, status: "sent" },
+      { projection: { tenantId: 1, eventId: 1, channel: 1 } }
+    )
     .toArray()) as unknown as DispatchRow[];
   for (const row of dispatches) {
-    countRow(totals, hexOf(row.tenantId), hexOf(row.eventId), (metrics) => {
-      metrics.notificationsSent += 1;
+    const sentMetric = CHANNEL_METRICS.get(String(row.channel))?.sent;
+    countRow(totals, hexOf(row.tenantId), hexOf(row.eventId), (scope) => {
+      scope.metrics.notificationsSent += 1;
+      if (sentMetric !== undefined) {
+        bump(scope, sentMetric);
+      }
     });
+  }
+
+  // A delivery or a bounce is a receipt, recorded on the day it happened rather
+  // than on the day the message was queued.
+  const receipts = (await platform
+    .collection(COLLECTIONS.dispatches)
+    .find(
+      {
+        $or: [
+          { status: "delivered", deliveredAt: inWindow },
+          { status: "bounced", failedAt: inWindow },
+        ],
+      },
+      { projection: { channel: 1, status: 1 } }
+    )
+    .toArray()) as unknown as DispatchRow[];
+  for (const row of receipts) {
+    const metrics = CHANNEL_METRICS.get(String(row.channel));
+    if (metrics === undefined) {
+      continue;
+    }
+    if (row.status === "delivered") {
+      bump(totals.platform, metrics.delivered);
+    } else if (row.status === "bounced") {
+      bump(totals.platform, metrics.bounced);
+    }
   }
 
   // The day's settled revenue. A ledger row names no event, so revenue lands on
@@ -396,7 +598,7 @@ export async function analyticsRollup(options: RollupRunOptions): Promise<CronRu
     .collection(COLLECTIONS.billingTransactions)
     .find(
       { status: "succeeded", currency: "INR", occurredAt: inWindow },
-      { projection: { tenantId: 1, amountMinor: 1 } }
+      { projection: { tenantId: 1, kind: 1, amountMinor: 1 } }
     )
     .toArray()) as unknown as BillingTransactionRow[];
   for (const row of settled) {
@@ -404,46 +606,99 @@ export async function analyticsRollup(options: RollupRunOptions): Promise<CronRu
     if (typeof amountMinor !== "number" || !Number.isFinite(amountMinor)) {
       continue;
     }
-    countRow(totals, hexOf(row.tenantId), null, (metrics) => {
-      metrics.revenueMinor += amountMinor;
+    countRow(totals, hexOf(row.tenantId), null, (scope) => {
+      scope.metrics.revenueMinor += amountMinor;
+      bump(
+        scope,
+        row.kind === "refund" ? "revenueRefundedMinor" : "revenueCollectedMinor",
+        amountMinor
+      );
     });
   }
+
+  // The day's accounts. A sign-up is a profile created that day, "completed" is
+  // the instant the profile finished its contact step, "attendee-only" is a
+  // profile with no workspace, and an active user is a distinct user whose
+  // session was alive that day (summed across days, so a returning user counts
+  // once per day — ADR-1023 §D2).
+  const signUps = (await platform
+    .collection(COLLECTIONS.userProfiles)
+    .find({ createdAt: inWindow }, { projection: { primaryTenantId: 1 } })
+    .toArray()) as unknown as UserProfileRow[];
+  bump(totals.platform, "usersSignUps", signUps.length);
+  bump(
+    totals.platform,
+    "usersAttendeeOnly",
+    signUps.filter((row) => row.primaryTenantId === null || row.primaryTenantId === undefined)
+      .length
+  );
+  bump(
+    totals.platform,
+    "usersCompleted",
+    await platform
+      .collection(COLLECTIONS.userProfiles)
+      .countDocuments({ accountCompletedAt: inWindow })
+  );
+  const sessions = (await platform
+    .collection(AUTH_SESSION_COLLECTION)
+    .find({ updatedAt: inWindow }, { projection: { userId: 1 } })
+    .toArray()) as unknown as SessionRow[];
+  const activeUsers = new Set<string>();
+  for (const row of sessions) {
+    const userId = hexOf(row.userId);
+    if (userId !== null) {
+      activeUsers.add(userId);
+    }
+  }
+  bump(totals.platform, "usersActive", activeUsers.size);
+  bump(
+    totals.platform,
+    "tenantsNew",
+    await platform.collection(COLLECTIONS.tenants).countDocuments({ createdAt: inWindow })
+  );
 
   const computedAt = clock.now();
   const scopeWrites: {
     readonly kind: "tenant" | "event" | "platform";
     readonly id: ObjectIdValue | null;
-    readonly metrics: AnalyticsMetrics;
+    readonly totals: ScopeTotals;
   }[] = [
-    ...[...totals.tenants].map(([tenantId, metrics]) => ({
+    ...[...totals.tenants].map(([tenantId, scope]) => ({
       kind: "tenant" as const,
       id: new ObjectIdValue(tenantId),
-      metrics,
+      totals: scope,
     })),
-    ...[...totals.events].map(([eventId, metrics]) => ({
+    ...[...totals.events].map(([eventId, scope]) => ({
       kind: "event" as const,
       id: new ObjectIdValue(eventId),
-      metrics,
+      totals: scope,
     })),
   ];
   // A6: the platform row exists only when the day has activity — a synthetic
-  // all-zero row is indistinguishable from "the job did not run".
-  if (totals.scanned > 0) {
-    scopeWrites.push({ kind: "platform", id: null, metrics: totals.platform });
+  // all-zero row is indistinguishable from "the job did not run". A day whose
+  // only activity is platform-level (sign-ups, new workspaces) is activity too.
+  if (totals.scanned > 0 || totals.platform.platformMetrics.size > 0) {
+    scopeWrites.push({ kind: "platform", id: null, totals: totals.platform });
   }
 
   // One `bulkWrite` per chunk: a day costs `ceil(scopes / 1_000)` round trips
   // instead of one per scope (ADR-0919 §8, closed by ADR-0928).
   let affected = 0;
-  for (let start = 0; start < scopeWrites.length; start += WRITE_BATCH_SIZE) {
-    const chunk = scopeWrites.slice(start, start + WRITE_BATCH_SIZE);
+  for (let offset = 0; offset < scopeWrites.length; offset += WRITE_BATCH_SIZE) {
+    const chunk = scopeWrites.slice(offset, offset + WRITE_BATCH_SIZE);
     await platformRepo(db)
       .collection(COLLECTIONS.analyticsDaily)
       .bulkWrite(
-        chunk.map(({ kind, id, metrics }) => ({
+        chunk.map(({ kind, id, totals: scope }) => ({
           updateOne: {
             filter: { "scope.kind": kind, "scope.id": id, dateKey },
-            update: { $set: { metrics, computedAt } },
+            update: {
+              $set: {
+                metrics: scope.metrics,
+                platformMetrics: platformRecord(scope),
+                computedAt,
+              },
+            },
             upsert: true,
           },
         }))
