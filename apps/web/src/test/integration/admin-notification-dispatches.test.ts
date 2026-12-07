@@ -495,6 +495,24 @@ describe("a deferred dispatch — the ledger's quiet-hours scheduling state (§9
     expect(body.counts.deferred).toBe(1);
     // 1 of 2 attempts, not 1 of 1: a deferral is an attempt not yet made.
     expect(body.rates.sent).toBe(0.5);
+    // The bucket's own `total` counts every attempt it holds, the deferred one
+    // included — it is the sum of the bucket's `counts`, never a send count.
+    expect(body.buckets).toEqual([
+      {
+        key: "collab.invite.sent",
+        total: 2,
+        counts: {
+          queued: 0,
+          sent: 1,
+          delivered: 0,
+          failed: 0,
+          skipped: 0,
+          bounced: 0,
+          deferred: 1,
+        },
+        rates: { sent: 0.5, delivered: 0, bounce: 0, skip: 0 },
+      },
+    ]);
   });
 });
 

@@ -1,3 +1,9 @@
+## [1.108.1](https://github.com/yahodu/openpic-webapp/compare/v1.108.0...v1.108.1) (2026-12-07)
+
+### Bug Fixes
+
+- **notifications:** OP-147 clear until when a deferred row is released ([#1099](https://github.com/yahodu/openpic-webapp/issues/1099)) ([6ee821f](https://github.com/yahodu/openpic-webapp/commit/6ee821f5d14f71f2333d8680e8b63a6ff1f6baca))
+
 ## [1.108.0](https://github.com/yahodu/openpic-webapp/compare/v1.107.0...v1.108.0) (2026-12-07)
 
 ### Features
