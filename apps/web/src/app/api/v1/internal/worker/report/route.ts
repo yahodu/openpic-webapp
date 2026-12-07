@@ -225,9 +225,12 @@ export const POST = defineRoute<
         }
       } else {
         // One value for both writes. A reason already recorded on the row is
-        // the durable fact; the derivation fills the gap the worker leaves —
-        // and nothing writes that field today, so the derivation is what
-        // production reports (openpic-worker ADR-0026).
+        // the durable verdict: the derivation fills only a gap the worker
+        // leaves, so a re-refusal keeps the first copy. A success supersedes
+        // it — the stored block is the row's current verdict, so `me` must
+        // never answer `accepted: true` beside a refusal. `queued` and
+        // `skipped` carry no verdict of their own and keep it
+        // (openpic-worker ADR-0026).
         const rejectionReason =
           decision.status === "failed"
             ? (row.quality?.rejectionReason ?? selfieRejectionReason(item.quality))
@@ -254,6 +257,9 @@ export const POST = defineRoute<
                       "liveness.score": item.liveness.score,
                     }),
               },
+              // Only a success supersedes the recorded refusal; one write, so
+              // the stored block never pairs `accepted: true` with a reason.
+              ...(decision.status === "done" ? { $unset: { "quality.rejectionReason": "" } } : {}),
             },
             { session }
           );
