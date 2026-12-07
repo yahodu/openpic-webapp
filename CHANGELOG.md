@@ -1,3 +1,9 @@
+## [1.108.0](https://github.com/yahodu/openpic-webapp/compare/v1.107.0...v1.108.0) (2026-12-07)
+
+### Features
+
+- **admin:** OP-147 accept and serve the deferred dispatch status ([0a6de4f](https://github.com/yahodu/openpic-webapp/commit/0a6de4f66a50b0bbe0e793c69302448555b4e4f3))
+
 ## [1.107.0](https://github.com/yahodu/openpic-webapp/compare/v1.106.1...v1.107.0) (2026-12-07)
 
 ### Features
