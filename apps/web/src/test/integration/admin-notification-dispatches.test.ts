@@ -924,6 +924,53 @@ describe("GET /admin/notification-dispatches/summary — the closed effective wi
     expect(body.to).toBe(suppliedTo);
     expect(body.total).toBe(1);
   });
+
+  it("I8: counts a row queued exactly at from and drops the millisecond before it", async () => {
+    const caller = await windowedAdmin("op147-summary-lower-bound");
+    const fromIso = new Date(SUMMARY_NOW.getTime() - 2 * DAY_MS).toISOString();
+    const toIso = SUMMARY_NOW.toISOString();
+    const fromInstant = new Date(fromIso);
+    // The boundary row and its immediate predecessor, a millisecond apart. The
+    // window is inclusive at `from` (§9.5's `$gte`), so only the first is in it.
+    await seedDispatch({
+      typeKey: "account.welcome",
+      status: "sent",
+      queuedAt: fromInstant,
+    });
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(fromInstant.getTime() - 1),
+    });
+
+    const response = await summary(`from=${fromIso}&to=${toIso}`, caller.cookie);
+    const body = await bodyOf<DispatchSummaryBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.from).toBe(fromIso);
+    expect(body.to).toBe(toIso);
+    // A `$gt` at `from` would answer 0 here and an unfiltered window 2; only
+    // an inclusive lower bound answers exactly the boundary row.
+    expect(body.total).toBe(1);
+    expect(body.counts.sent).toBe(1);
+    expect(body.buckets).toEqual([
+      {
+        key: "account.welcome",
+        total: 1,
+        counts: {
+          queued: 0,
+          sent: 1,
+          delivered: 0,
+          failed: 0,
+          skipped: 0,
+          bounced: 0,
+          deferred: 0,
+        },
+        rates: { sent: 1, delivered: 0, bounce: 0, skip: 0 },
+      },
+    ]);
+  });
 });
 
 /**
@@ -991,7 +1038,7 @@ describe("GET /admin/notification-dispatches — a corrupt queuedAt (§9.5)", ()
     );
   });
 
-  it("I9: answers 200 when the page ends on the corrupt row and its cursor is followable", async () => {
+  it("I9: answers 200 when the page ends on the corrupt row and its cursor is terminal", async () => {
     const recipient = new ObjectId();
     const newest = await seedDispatch({
       userId: recipient,
