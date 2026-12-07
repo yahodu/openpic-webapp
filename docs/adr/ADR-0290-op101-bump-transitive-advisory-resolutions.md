@@ -8,10 +8,10 @@
 
 ## Context
 
-Measured on `main` at `391f7758` with
-`gh api repos/yahodu/openpic-webapp/dependabot/alerts?state=open`: **19 open
-alerts** (re-counted 2026-12-07 from the `fixed` alerts in this change's fix
-window) — 1 critical, 10 high, 8 medium — against four package names. All but
+Measured on `main` at `391f7758`; re-counted 2026-12-07 from
+`gh api repos/yahodu/openpic-webapp/dependabot/alerts?state=fixed`, filtered to
+this change's fix window (`14:55:52Z`–`14:55:54Z`): **19 alerts** — 1 critical,
+10 high, 8 medium — against four package names. All but
 `follow-redirects` are `development` scope, and `pnpm audit --prod
 --audit-level=moderate` was already green. Per ADR-0301 the dev toolchain is
 audited by the non-blocking `audit-dev` job, and per ADR-0313 that job's
@@ -22,13 +22,13 @@ ADR-0301's split stays exactly as it is.
 
 The vulnerable resolutions and the fix each needs:
 
-| package             | resolved | vulnerable range          | first patched       | alert scope |
-| ------------------- | -------- | ------------------------- | ------------------- | ----------- |
-| `cross-spawn`       | `7.0.6`  | `< 7.1.0` (×2), `< 7.1.1` | `7.1.0` / `7.1.1`   | development |
-| `follow-redirects`  | `1.16.1` | `>= 1.16.0 <= 1.16.1`     | `1.16.2`            | runtime     |
-| `undici` (6.x line) | `6.29.0` | `< 6.29.1` (×5)           | `6.29.1`            | development |
-| `undici` (7.x line) | `7.30.0` | `< 7.30.1` (×8)           | `7.30.1`            | development |
-| `minimatch`         | `10.2.6` | `< 11.0.1`, `<= 11.0.7`   | `11.0.1` / `11.0.8` | development |
+| package             | resolved | vulnerable range               | first patched       | alert scope |
+| ------------------- | -------- | ------------------------------ | ------------------- | ----------- |
+| `cross-spawn`       | `7.0.6`  | `< 7.1.0` (×2), `< 7.1.1` (×1) | `7.1.0` / `7.1.1`   | development |
+| `follow-redirects`  | `1.16.1` | `>= 1.16.0 <= 1.16.1`          | `1.16.2`            | runtime     |
+| `undici` (6.x line) | `6.29.0` | `< 6.29.1` (×5)                | `6.29.1`            | development |
+| `undici` (7.x line) | `7.30.0` | `< 7.30.1` (×8)                | `7.30.1`            | development |
+| `minimatch`         | `10.2.6` | `< 11.0.1`, `<= 11.0.7`        | `11.0.1` / `11.0.8` | development |
 
 Three properties of the tree decide the shape of the fix:
 
