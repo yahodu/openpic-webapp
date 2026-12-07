@@ -1117,6 +1117,18 @@ function scopeFloorsOf(findings: readonly CoverageFinding[]): string[] {
 }
 
 /**
+ * Render findings as the sorted, distinct `scope=floor` pairs a probe compares
+ * when it asks *which* floors a paragraph gets wrong, not *how many clauses*
+ * get them wrong.
+ *
+ * @param findings - Findings from either census below.
+ * @returns One `scope=floor` string per distinct finding, sorted.
+ */
+function distinctScopeFloorsOf(findings: readonly CoverageFinding[]): string[] {
+  return [...new Set(scopeFloorsOf(findings))].sort();
+}
+
+/**
  * Render findings as the messages the assertions print.
  *
  * @param findings - Findings from either census below.
@@ -1167,6 +1179,34 @@ function unstatedCoverageFloorsIn(
 }
 
 /**
+ * The percentages the clause at `index` states, or the ones it inherits.
+ *
+ * A clause with no percentage of its own (`` … and `server/services` ``)
+ * inherits the floor of the clause it is coordinated with, which must live in
+ * the same coverage paragraph. Index 0 has no sibling to inherit from, so the
+ * guard is `index > 0` rather than a negative index — `Array#at` would resolve
+ * `-1` from the end of the document.
+ *
+ * @param clauses - Every clause of the document's coverage paragraphs.
+ * @param index - Position of the clause to read.
+ * @returns The percentages the clause carries, in reading order.
+ */
+function floorsStatedAt(clauses: readonly CoverageClause[], index: number): number[] {
+  const clause = clauses.at(index);
+  const own = statedPercentagesOf(clause?.text ?? "");
+  if (own.length > 0 || index === 0) {
+    return own;
+  }
+
+  const previous = clauses.at(index - 1);
+  if (previous === undefined || previous.paragraph !== clause?.paragraph) {
+    return [];
+  }
+
+  return statedPercentagesOf(previous.text);
+}
+
+/**
  * Every coverage floor the guide states without binding it to its own scope.
  *
  * The global scope has no path to look for, so it is the scope of every clause
@@ -1175,9 +1215,18 @@ function unstatedCoverageFloorsIn(
  * states its top-level floors the same way — without a path — so a rewrite may
  * call that scope whatever it likes.
  *
+ * A clause that names a scope must state *only* a floor that scope requires, so
+ * one clause per scope cannot excuse a sibling clause that states it wrongly:
+ * whether the wrong number sits in the same paragraph or in a second paragraph
+ * that also carries the word `coverage`, a path-free clause carrying anything
+ * but the global floor and a path-naming clause carrying anything but its own
+ * floor each red the census. A floor is a finding when no naming clause states
+ * it *and* when a naming clause contradicts it, so a coverage paragraph may not
+ * contradict a configured floor.
+ *
  * @param markdown - A README-shaped document.
  * @param thresholds - The floors a guide must bind.
- * @returns The scope/floor pairs no clause carries.
+ * @returns The scope/floor pairs no clause carries correctly.
  */
 function unboundCoverageFloorsIn(
   markdown: string,
@@ -1197,21 +1246,15 @@ function unboundCoverageFloorsIn(
           : scopeTokensOf(threshold.scope).some((token) => clause.text.includes(token));
       return names ? [index] : [];
     });
+    const stated = naming.map((index) => floorsStatedAt(clauses, index));
+    const groups = metricsByFloorOf(threshold);
+    const required = new Set(groups.map(([floor]) => floor));
 
-    for (const [floor, metrics] of metricsByFloorOf(threshold)) {
-      const bound = naming.some((index) => {
-        const clause = clauses.at(index);
-        const own = statedPercentagesOf(clause?.text ?? "");
-        const previous = clauses.at(index - 1);
-        const inherited =
-          clause !== undefined && previous?.paragraph === clause.paragraph
-            ? statedPercentagesOf(previous.text)
-            : [];
-        const stated = own.length > 0 ? own : inherited;
-        return stated.includes(floor);
-      });
+    for (const [floor, metrics] of groups) {
+      const carried = stated.some((floors) => floors.includes(floor));
+      const contradicted = stated.some((floors) => floors.some((amount) => !required.has(amount)));
 
-      if (!bound) {
+      if (!carried || contradicted) {
         findings.push({ scope: threshold.scope, metrics, floor });
       }
     }
@@ -1308,5 +1351,85 @@ describe("README coverage thresholds", () => {
     expect(scopeFloorsOf(unstatedCoverageFloorsIn(paragraph, THRESHOLDS))).toEqual([
       `global=${String(GLOBAL_FLOOR)}`,
     ]);
+  });
+
+  it("does not accept a restatement that leaves a path-free clause contradicting the global floor", () => {
+    const lying = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR + 1),
+      String
+    );
+    const excused = `${lying} The whole of the included code keeps ${String(GLOBAL_FLOOR)}%.`;
+
+    expect(distinctScopeFloorsOf(unboundCoverageFloorsIn(excused, THRESHOLDS))).toEqual([
+      `global=${String(GLOBAL_FLOOR)}`,
+    ]);
+  });
+
+  it("does not accept a path-free clause that reads a different floor into the rest", () => {
+    const lying = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR + 1),
+      String
+    );
+    const excused = `${lying} Read ${String(GLOBAL_FLOOR)}% as the floor for everything else.`;
+
+    expect(distinctScopeFloorsOf(unboundCoverageFloorsIn(excused, THRESHOLDS))).toEqual([
+      `global=${String(GLOBAL_FLOOR)}`,
+    ]);
+  });
+
+  it("does not accept a second coverage paragraph that re-gates the scopes at other floors", () => {
+    const honest = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR),
+      String
+    );
+    const second = `Our coverage policy: ${PER_PATH_THRESHOLDS.map(
+      (threshold) =>
+        `the \`${scopeLeafOf(threshold.scope)}\` gate is ${String(metricFloorOf(threshold) + 5)}%`
+    ).join(" and ")}, while all other files are held to ${String(GLOBAL_FLOOR - 10)}%.`;
+    const expected = [
+      `global=${String(GLOBAL_FLOOR)}`,
+      ...PER_PATH_THRESHOLDS.map(
+        (threshold) => `${threshold.scope}=${String(metricFloorOf(threshold))}`
+      ),
+    ].sort();
+
+    expect(
+      distinctScopeFloorsOf(unboundCoverageFloorsIn(`${honest}\n\n${second}`, THRESHOLDS))
+    ).toEqual(expected);
+  });
+
+  it("does not accept a path-naming clause that states a second floor for the same scope", () => {
+    const doubled = `Coverage gates are ${String(GLOBAL_FLOOR)}% for the whole of the included code and ${PER_PATH_THRESHOLDS.map(
+      (threshold) => {
+        const floor = String(metricFloorOf(threshold));
+        const leaf = scopeLeafOf(threshold.scope);
+        return `${floor}% for \`${leaf}\` and ${String(Number(floor) + 5)}% for \`${leaf}\``;
+      }
+    ).join(" and ")}.`;
+    const expected = PER_PATH_THRESHOLDS.map(
+      (threshold) => `${threshold.scope}=${String(metricFloorOf(threshold))}`
+    ).sort();
+
+    expect(distinctScopeFloorsOf(unboundCoverageFloorsIn(doubled, THRESHOLDS))).toEqual(expected);
+  });
+
+  it("does not accept a decoy coverage paragraph beside a contradicting global floor", () => {
+    const lying = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR + 1),
+      String
+    );
+    const decoy = `Our coverage policy restates the same contract: ${coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR),
+      String
+    )}`;
+
+    expect(
+      distinctScopeFloorsOf(unboundCoverageFloorsIn(`${lying}\n\n${decoy}`, THRESHOLDS))
+    ).toEqual([`global=${String(GLOBAL_FLOOR)}`]);
   });
 });
