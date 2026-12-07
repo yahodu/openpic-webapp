@@ -1,9 +1,40 @@
 import { ObjectId } from "mongodb";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+/**
+ * The failing-send seam (ADR-1025 §D1).
+ *
+ * The route reads its transport from `@/server/services/notification-transport`
+ * — the documented "routes depend on services, never on `@/server/adapters/**`"
+ * accessor — so that module is the only seam this file mocks. The double
+ * **delegates** to the real transport unless a case arms it with a
+ * `TransportError`: the twelve shipped arms below must keep sending through the
+ * memory outbox, and only the rejected-send arms replace the answer.
+ */
+const transportFailure = vi.hoisted((): { error: Error | null } => ({ error: null }));
+
+vi.mock("@/server/services/notification-transport", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/services/notification-transport")>();
+  return {
+    ...actual,
+    getNotificationTransport: () => {
+      const transport = actual.getNotificationTransport();
+      return {
+        ...transport,
+        send: (message: OutboundMessage) =>
+          transportFailure.error === null
+            ? transport.send(message)
+            : Promise.reject(transportFailure.error),
+      };
+    },
+  };
+});
+
 import { POST as resendDispatch } from "@/app/api/v1/admin/notifications:resend/route";
+import { TransportError } from "@/server/adapters/transport-error";
 import { COLLECTIONS } from "@/server/db/collections";
 import { contactHashOf } from "@/server/notifications/contact-hash";
+import type { OutboundMessage } from "@/server/notifications/message-transport";
 import { SEED_NOTIFICATION_TYPES } from "@/server/notifications/notification-types.values";
 
 import { makeIdentity, startTestApp, type SignedInUser, type TestApp } from "../helpers/authed-app";
@@ -125,9 +156,12 @@ afterAll(async () => {
 });
 
 // A case that freezes `Date` (the two 20/hour bursts) restores the real clock
-// even when it fails, so a later case never runs at an anchored instant.
+// even when it fails, so a later case never runs at an anchored instant. The
+// transport double is disarmed for the same reason: no case inherits another's
+// rejected send.
 afterEach(() => {
   vi.useRealTimers();
+  transportFailure.error = null;
 });
 
 beforeEach(async () => {
@@ -534,5 +568,216 @@ describe("the admin label on the resend (§9.1)", () => {
     expect(body.error.code).toBe("admin_2fa_required");
     expect(await app.db.collection(COLLECTIONS.dispatches).countDocuments({})).toBe(1);
     expect(await app.db.collection(COLLECTIONS.auditLogs).countDocuments({})).toBe(0);
+  });
+});
+
+/**
+ * The rejected-send pack (ADR-1025 §D1, findings F1/F4 of
+ * the OP-147 landing review).
+ *
+ * A resend's transport call can reject — a provider timeout, an HTTP refusal —
+ * and today that rejection aborts `defineAdminMutation`'s transaction, so the
+ * ledger records nothing about the attempt and the operator sees a `500`. The
+ * decision is that the **attempt is a ledger fact**: the mutation catches the
+ * rejection, inserts one `status: "failed"` row inside the same transaction
+ * (so the row and the §9.1 audit row commit or abort together, and there is no
+ * write outside the transaction), and answers `200` with the ledger facts.
+ *
+ * `lastError` is the shipped `classifyRedeliveryError(error)` — the same
+ * classifier the redelivery path uses — and it stays **off** the wire: the
+ * operator reads it from `GET /admin/notification-dispatches` (the row already
+ * serves `lastError`). A retryable row is what the `notification-dispatch-retry`
+ * cron sweeps; that sweep is not pinned here.
+ */
+describe("POST /admin/notifications:resend — a rejected transport send (§9.5, ADR-1025 §D1)", () => {
+  /**
+   * The instant every rejected-send case runs at.
+   *
+   * `Date` is frozen there **before** the caller signs in, because the session
+   * is minted with the 7-day TTL from the same `Date` (the D7a pattern the
+   * 20/hour arms above use). The row's `queuedAt`/`failedAt` and its
+   * `expireAt = queuedAt + 180 days` are then exact rather than approximately
+   * now.
+   */
+  const FAILED_SEND_INSTANT = new Date("2027-02-01T00:00:00.000Z");
+
+  /** §19.5's dispatch retention: 180 days. */
+  const RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
+
+  /**
+   * Freeze the clock at {@link FAILED_SEND_INSTANT} and sign in a fresh admin.
+   *
+   * A fresh caller per case keeps the 20/hour cap out of the way: the limiter
+   * is keyed per admin, and a shared caller would spend its window across the
+   * arms.
+   *
+   * @param handle - The identity suffix the harness builds the admin from.
+   * @returns The signed-in caller.
+   */
+  async function frozenAdmin(handle: string): Promise<AdminCaller> {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(FAILED_SEND_INSTANT);
+    const caller = await signInPlatformAdmin(app, handle);
+    // The sign-in is the real email-OTP handshake and its send is itself a
+    // dispatch row (`auth.otp.email.requested`); drop it so a count measures the
+    // resend, not the arrange.
+    await clearDispatches();
+    return caller;
+  }
+
+  it("I6: answers 200 and stores one failed row when a retryable send rejects", async () => {
+    const failingAdmin = await frozenAdmin("op147-resend-failed-retryable");
+    const tenantId = new ObjectId();
+    const eventId = new ObjectId();
+    const original = await seedDeliverable({ tenantId, eventId });
+    const preImage = await storedDispatch(original);
+    transportFailure.error = new TransportError("Transport request timed out.", {
+      retryable: true,
+      code: "timeout",
+    });
+
+    const response = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      failingAdmin.cookie
+    );
+    const body = (await response.json()) as ResendBody;
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    // The wire carries ledger facts only. `toEqual` is exact: a `lastError`
+    // field on the body would fail this, which is the point — the operator
+    // reads the classification from the ledger read (§9.5), not from here.
+    expect(body).toEqual({
+      dispatchId: expect.any(String),
+      originalDispatchId: original.toHexString(),
+      typeKey: RESENDABLE_TYPE,
+      channel: "email",
+      status: "failed",
+    });
+    expect(body.dispatchId).not.toBe(original.toHexString());
+    expect(JSON.stringify(body)).not.toContain("timeout");
+
+    const created = await storedDispatch(new ObjectId(body.dispatchId));
+    expect(created).toMatchObject({
+      userId: recipient.userId,
+      tenantId,
+      eventId,
+      typeKey: RESENDABLE_TYPE,
+      channelGroup: "email",
+      channel: "email",
+      status: "failed",
+      skipReason: null,
+      until: null,
+      subject: "Welcome to OpenPic",
+      body: "Your account is ready.",
+      contactHash: recipientDigest(),
+      templateVersion: CURRENT_TEMPLATE_VERSION,
+      dedupeKey: null,
+      providerRef: null,
+      attempts: 1,
+      queuedAt: FAILED_SEND_INSTANT,
+      sentAt: null,
+      deliveredAt: null,
+      failedAt: FAILED_SEND_INSTANT,
+      notificationId: null,
+      expireAt: new Date(FAILED_SEND_INSTANT.getTime() + RETENTION_MS),
+      originalDispatchId: original,
+    });
+    // `classifyRedeliveryError`'s shape, exactly: no `status` key when the
+    // error carries none, and no second classifier with a different vocabulary.
+    expect(created?.lastError).toEqual({ retryable: true, code: "timeout" });
+
+    // The original row is the historical fact the resend re-read; the failed
+    // attempt must not edit it.
+    expect(await storedDispatch(original)).toEqual(preImage);
+
+    const rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: "admin.notification.resend",
+      target: { kind: "notification_dispatch", id: body.dispatchId },
+      actor: { kind: "admin", id: failingAdmin.userId.toHexString() },
+      reason: "customer did not receive it",
+    });
+    expect(rows[0]?.before).toEqual({});
+    expect(rows[0]?.after).toMatchObject({
+      typeKey: RESENDABLE_TYPE,
+      channel: "email",
+      status: "failed",
+    });
+    expect(String((rows[0]?.after as { originalDispatchId?: unknown }).originalDispatchId)).toBe(
+      original.toHexString()
+    );
+    const stored = JSON.stringify(rows[0]);
+    expect(stored).not.toContain("Welcome to OpenPic");
+    expect(stored).not.toContain("Your account is ready.");
+    expect(stored).not.toContain(recipientDigest());
+    expect(stored).not.toContain(recipient.identity.email);
+
+    // One original + one failed attempt, and nothing else — a failed resend
+    // writes no second row anywhere.
+    expect(await app.db.collection(COLLECTIONS.dispatches).countDocuments({})).toBe(2);
+  });
+
+  it("I6: keeps a non-retryable classification on the failed row", async () => {
+    const failingAdmin = await frozenAdmin("op147-resend-failed-terminal");
+    const original = await seedDeliverable();
+    transportFailure.error = new TransportError("Transport request failed with status 422.", {
+      retryable: false,
+      code: "http",
+      status: 422,
+    });
+
+    const response = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      failingAdmin.cookie
+    );
+    const body = (await response.json()) as ResendBody;
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.status).toBe("failed");
+
+    const created = await storedDispatch(new ObjectId(body.dispatchId));
+    expect(created?.status).toBe("failed");
+    // A permanent refusal stays a permanent refusal: the row the retry cron
+    // skips is the row the classifier described, `status` included.
+    expect(created?.lastError).toEqual({ retryable: false, code: "http", status: 422 });
+  });
+
+  it("I5: charges the cap for a failed attempt, so the 21st rejected send answers 429", async () => {
+    const burstAdmin = await frozenAdmin("op147-resend-failed-burst");
+    const original = await seedDeliverable();
+    const rowsBeforeBurst = await app.db.collection(COLLECTIONS.dispatches).countDocuments({});
+    transportFailure.error = new TransportError("Transport request failed.", {
+      retryable: true,
+      code: "network",
+    });
+
+    for (let attempt = 1; attempt <= 20; attempt += 1) {
+      const rejected = await resend(
+        { dispatchId: original.toHexString(), reason: `retry ${String(attempt)}` },
+        burstAdmin.cookie
+      );
+      const rejectedBody = (await rejected.json()) as ResendBody;
+      expect(rejected.status, `resend ${String(attempt)} of the allowed 20`).toBe(200);
+      expect(rejectedBody.status, `resend ${String(attempt)} of the allowed 20`).toBe("failed");
+    }
+
+    const beforeDenial = await app.db.collection(COLLECTIONS.dispatches).countDocuments({});
+
+    const denied = await resend(
+      { dispatchId: original.toHexString(), reason: "retry 21" },
+      burstAdmin.cookie
+    );
+    const deniedBody = (await denied.json()) as ErrorBody;
+
+    expect(denied.status).toBe(429);
+    expectContractResponse(denied, deniedBody);
+    expect(deniedBody.error.code).toBe("rate_limited");
+    // The limiter is charged before the send, so a failed attempt spends its
+    // token exactly like a successful one (§9.5's cap is on attempts).
+    expect(beforeDenial).toBe(rowsBeforeBurst + 20);
+    expect(await app.db.collection(COLLECTIONS.dispatches).countDocuments({})).toBe(beforeDenial);
   });
 });

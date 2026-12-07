@@ -8,7 +8,11 @@ import { getDb } from "@/server/db/mongo";
 import { appError } from "@/server/http/errors";
 import { createRateLimiter, rateLimitHeaders, type RateLimitRuleRef } from "@/server/rate-limit";
 import { redactAuditSnapshot } from "@/server/admin/audit-redactor";
-import { resolveDestination } from "@/server/notifications/dispatch-redelivery";
+import {
+  classifyRedeliveryError,
+  resolveDestination,
+  type RedeliveryFailure,
+} from "@/server/notifications/dispatch-redelivery";
 import type { OutboundChannel, OutboundMessage } from "@/server/notifications/message-transport";
 import { notificationTemplateSchema } from "@/server/notifications/notification-templates";
 import { FALLBACK_LOCALE, renderTemplate } from "@/server/notifications/render-template";
@@ -25,6 +29,10 @@ import { getNotificationTransport } from "@/server/services/notification-transpo
  * original's scope and `contactHash`, and `originalDispatchId`. A resend is not
  * `dispatch-redelivery.ts` — that replays a stored body; §9.5 re-renders from
  * the current template.
+ *
+ * A rejected transport send is a ledger fact, not an error: the attempt is
+ * recorded as one `failed` row inside the same transaction and answered `200`
+ * (ADR-1025 §D1).
  */
 
 /** The resend body; §9.1's reason is required. */
@@ -137,9 +145,23 @@ export const POST = defineAdminMutation({
             subject: rendered.subject,
             text: rendered.body,
           };
-    const receipt = await getNotificationTransport().send(message);
+    // A rejected send is a ledger fact, not an error (ADR-1025 §D1): the
+    // attempt still writes its row and the caller reads `200`.
+    let providerRef: { provider: string; env: string; messageId: string } | null = null;
+    let lastError: RedeliveryFailure | null = null;
+    try {
+      const receipt = await getNotificationTransport().send(message);
+      providerRef = {
+        provider: "transport",
+        env: getAppEnv(),
+        messageId: receipt.providerMessageId,
+      };
+    } catch (error) {
+      lastError = classifyRedeliveryError(error);
+    }
 
     const now = systemClock.now();
+    const status = lastError === null ? "sent" : "failed";
     const dispatch = {
       userId: original.userId ?? null,
       tenantId: original.tenantId ?? null,
@@ -147,7 +169,7 @@ export const POST = defineAdminMutation({
       typeKey,
       channelGroup: typeof original.channelGroup === "string" ? original.channelGroup : "",
       channel,
-      status: "sent",
+      status,
       skipReason: null,
       until: null,
       subject: rendered.subject,
@@ -156,17 +178,13 @@ export const POST = defineAdminMutation({
       templateVersion:
         templates.find((template) => template.locale === rendered.locale)?.version ?? null,
       dedupeKey: null,
-      providerRef: {
-        provider: "transport",
-        env: getAppEnv(),
-        messageId: receipt.providerMessageId,
-      },
+      providerRef,
       attempts: 1,
-      lastError: null,
+      lastError,
       queuedAt: now,
-      sentAt: now,
+      sentAt: lastError === null ? now : null,
       deliveredAt: null,
-      failedAt: null,
+      failedAt: lastError === null ? null : now,
       notificationId: null,
       expireAt: new Date(now.getTime() + RETENTION_MS),
       originalDispatchId: originalId,
@@ -182,14 +200,14 @@ export const POST = defineAdminMutation({
         originalDispatchId: originalId.toHexString(),
         typeKey,
         channel,
-        status: "sent",
+        status,
       },
       target: { kind: "notification_dispatch", id },
       before: {},
       after: redactAuditSnapshot({
         typeKey,
         channel,
-        status: "sent",
+        status,
         originalDispatchId: originalId.toHexString(),
       }),
     };

@@ -12,16 +12,29 @@ import { getDb } from "@/server/db/mongo";
 import { defineRoute } from "@/server/http/define-route";
 import { appError } from "@/server/http/errors";
 import { platformRepo } from "@/server/repos";
+import { systemClock } from "@/server/runtime/clock";
 
 /**
  * `GET /api/v1/admin/notification-dispatches/summary` — deliverability rates
- * (OP-147 §2, contract §9.5; ADR-1011 §D5).
+ * (OP-147 §2, contract §9.5; ADR-1011 §D5, ADR-1025 §D2).
  *
  * The same window the list reads, aggregated per group. `total` and `counts`
  * cover **every** row in the window; with `groupBy=skipReason` only
  * `status: "skipped"` rows form buckets, because the rates are shares of every
  * attempt and dropping the other rows would change what the field means.
+ *
+ * The window is always closed: a missing `to` is the clock and a missing `from`
+ * is seven days before it, so the envelope never names an empty boundary.
  */
+
+/** §9.5's default summary window: the last seven days. */
+const DEFAULT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A supplied, non-blank query value, or `null`. */
+function supplied(params: URLSearchParams, field: string): string | null {
+  const value = params.get(field);
+  return value !== null && value.trim() !== "" ? value : null;
+}
 
 /** The group-by values §9.5 allows. */
 const GROUP_BY = ["typeKey", "channel", "skipReason"] as const;
@@ -108,6 +121,16 @@ export const GET = defineRoute({
     }
     const groupBy = rawGroupBy as GroupBy;
     const filter = buildDispatchFilter(params);
+    // The effective window: supplied boundaries as given, the rest computed.
+    // `buildDispatchFilter` already refused a malformed supplied instant.
+    const suppliedTo = supplied(params, "to");
+    const suppliedFrom = supplied(params, "from");
+    const toInstant = suppliedTo === null ? systemClock.now() : new Date(Date.parse(suppliedTo));
+    const fromInstant =
+      suppliedFrom === null
+        ? new Date(toInstant.getTime() - DEFAULT_WINDOW_MS)
+        : new Date(Date.parse(suppliedFrom));
+    filter.queuedAt = { $gte: fromInstant, $lte: toInstant };
 
     const rows = await platformRepo(getDb())
       .collection(COLLECTIONS.dispatches)
@@ -155,8 +178,8 @@ export const GET = defineRoute({
 
     return {
       body: {
-        from: params.get("from") ?? "",
-        to: params.get("to") ?? "",
+        from: suppliedFrom ?? fromInstant.toISOString(),
+        to: suppliedTo ?? toInstant.toISOString(),
         groupBy,
         total,
         counts,
