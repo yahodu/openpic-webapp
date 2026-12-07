@@ -740,7 +740,7 @@ describe("the admin label on the forensics reads (§9.1)", () => {
 });
 
 /**
- * The summary's closed effective window (the OP-147 follow-up decision §D2,
+ * The summary's closed effective window (ADR-1025 §D2,
  * finding F2 of the OP-147 landing review).
  *
  * The summary shipped with an **optional** `from`/`to`: an operator who omits
@@ -928,14 +928,14 @@ describe("GET /admin/notification-dispatches/summary — the closed effective wi
 
 /**
  * `queuedAt` is a read-side degradation, never a write permission (the OP-147
- * follow-up decision §D3, finding F3 of the OP-147 landing review).
+ * ADR-1025 §D3, finding F3 of the OP-147 landing review).
  *
  * Schema §19.5 requires the writer to set `queuedAt` on every row. A legacy or
  * hand-edited row that violates that requirement must not 500 the whole page:
  * the list row's `queuedAt` becomes `string | null` (mapped through
  * `isoOrNull`), and the cursor key extractor degrades to `0` so a page that
  * ends on a corrupt row still answers `200`. The accepted consequence, recorded
- * in the follow-up record, is that such a page is terminal for the
+ * in ADR-1025, is that such a page is terminal for the
  * `queuedAt`-keyed continuation.
  */
 describe("GET /admin/notification-dispatches — a corrupt queuedAt (§9.5)", () => {
@@ -1024,7 +1024,7 @@ describe("GET /admin/notification-dispatches — a corrupt queuedAt (§9.5)", ()
     const second = await list(`userId=${recipient.toHexString()}&limit=2&cursor=${cursor ?? ""}`);
     const secondBody = await bodyOf<DispatchListBody>(second);
 
-    // The continuation is answered, not 500, and — per the follow-up decision
+    // The continuation is answered, not 500, and — per ADR-1025
     // §D3 — it is terminal for the `queuedAt`-keyed walk: the degraded key
     // (epoch) matches no row, so a corrupt row is never re-served and no cursor
     // follows it.
