@@ -3085,12 +3085,15 @@ Auth `admin`
 - `channelGroup` + `channel` together prove WhatsApp-vs-SMS fallback behaviour after phase 2.
 - `contactHashPrefix` is the first 6 chars of `contactHash` — enough to correlate "did we ever reach this address?", not enough to make the log a harvestable contact list.
 - `retainBody: false` types (OTP) have **no body stored here, ever**. The endpoint must not invent one.
+- `queuedAt` is an ISO-8601 instant, and `null` **only** when the stored value is missing or is not a date: a row that violates §19.5's writer requirement is surfaced as one null cell instead of failing the page for every other row on it. `null` is a read-side degradation of a corrupt row, never permission to write one without `queuedAt` (ADR-1015 §D3).
 
 ### `GET /admin/notification-dispatches/summary?from=&to=&groupBy=typeKey|channel|skipReason`
 
 Deliverability analytics from index `{typeKey:1, channel:1, queuedAt:-1}`: sent/delivered/bounce/skip rates.
 
 `counts` carries one key per status of the list above — `queued`, `sent`, `delivered`, `failed`, `skipped`, `bounced`, `deferred` — while `rates` stays `{sent, delivered, bounce, skip}`. A `deferred` row is an attempt not yet made, so it sits in the **denominator** like `queued` and `failed` and is never a send.
+
+**The window is always closed** (ADR-1015 §D2). `to` is the supplied boundary, else the clock; `from` is the supplied boundary, else `to − 7 days`; both effective boundaries bound `queuedAt` (`$gte`/`$lte`). An operator who supplies neither therefore gets the last seven days, never every row the 180-day TTL still holds. The echoed `from`/`to` name the **effective** boundary: a supplied value echoes exactly as supplied, a computed one echoes its ISO-8601 UTC form, and `""` is never a boundary again. There is no maximum-range `422` — the TTL already bounds the data, and refusing a long explicit audit window would defeat the endpoint's purpose. `groupBy` still defaults to `typeKey`, and a value outside the three groups is still `422`.
 
 ### `GET /admin/notification-suppressions?channel=&reason=&cursor=` · `DELETE /admin/notification-suppressions/{id}`
 
@@ -3099,6 +3102,8 @@ Deleting requires `reason` and is audited. Deleting a `hard_bounce` suppression 
 ### `POST /admin/notifications:resend`
 
 `{ "dispatchId": "...", "reason": "..." }` → re-renders and re-dispatches. Creates a **new** dispatch row (the ledger is append-only) linked via `originalDispatchId`. Rate-limited 20 / hour / admin.
+
+A resend whose transport send **rejects** is still an attempt, so it answers `200` and writes a **new** `status: "failed"` row (ADR-1015 §D1) — in the same transaction as the §9.1 audit row, so the failed row and its audit row commit or abort together and nothing is written outside it. The original row is never edited. The failed row carries the current template's rendered copy and the original's `contactHash`, `lastError: { retryable, code }` (plus `status` when the provider named one) classified by the shipped `classifyRedeliveryError`, `attempts: 1`, `failedAt` = `queuedAt`, and a `null` `providerRef`/`dedupeKey`/`until`/`sentAt`/`deliveredAt`/`notificationId`. This response's `status` is `"sent"` on success or `"failed"` on a rejected send; `lastError` is **not** on it — the operator reads it from this list (`lastError`), where the row already serves it. A retryable row is what the `notification-dispatch-retry` cron sweeps; a non-retryable one stays failed. The 20/hour cap counts a failed attempt exactly like a sent one.
 
 ## 9.6 Queue & pipeline health
 

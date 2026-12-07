@@ -1,5 +1,5 @@
 import { ObjectId } from "mongodb";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GET as listDispatches } from "@/app/api/v1/admin/notification-dispatches/route";
 import { GET as dispatchSummary } from "@/app/api/v1/admin/notification-dispatches/summary/route";
@@ -156,6 +156,12 @@ beforeEach(async () => {
   );
 });
 
+// The effective-window cases freeze `Date` at an anchored instant; a failed
+// case must not leave that clock behind for the next one.
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 /**
  * Insert one dispatch row and answer its id.
  *
@@ -190,13 +196,15 @@ function list(query = "", cookie: string = admin.cookie): Promise<Response> {
  * Call the summary endpoint as the suite's admin.
  *
  * @param query - The raw query string, without the leading `?`.
+ * @param cookie - The caller's session cookie; the effective-window cases sign
+ *   in their own admin under a frozen clock.
  * @returns The response.
  */
-function summary(query: string): Promise<Response> {
+function summary(query: string, cookie: string = admin.cookie): Promise<Response> {
   return dispatchSummary(
     adminRequest(`/api/v1/admin/notification-dispatches/summary?${query}`, {
       method: "GET",
-      cookie: admin.cookie,
+      cookie,
     })
   );
 }
@@ -711,4 +719,299 @@ describe("the admin label on the forensics reads (§9.1)", () => {
       expect(body.error.code).toBe("admin_2fa_required");
     }
   );
+});
+
+/**
+ * The summary's closed effective window (ADR-1015 §D2, finding F2 of the OP-147
+ * landing review).
+ *
+ * The summary shipped with an **optional** `from`/`to`: an operator who omits
+ * both groups every row in the 180-day retention window, and the answer echoes
+ * `from: ""` / `to: ""` for boundaries that were never applied. The decision is
+ * that the summary always aggregates a **closed** window — `to` the supplied
+ * boundary or the clock, `from` the supplied boundary or `to − 7 days` — merges
+ * both effective boundaries into the `queuedAt` range, and echoes the effective
+ * boundary: a supplied value **verbatim**, a computed one as its ISO-8601 UTC
+ * `toISOString()`. There is no maximum-range `422`: the TTL already bounds the
+ * data.
+ *
+ * The clock is frozen at {@link SUMMARY_NOW} **before** the caller signs in,
+ * because the session is minted from the same `Date`.
+ */
+describe("GET /admin/notification-dispatches/summary — the closed effective window (§9.5)", () => {
+  /** The instant every effective-window case runs at. */
+  const SUMMARY_NOW = new Date("2027-01-15T12:00:00.000Z");
+
+  /** One hour in milliseconds. */
+  const HOUR_MS = 60 * 60 * 1000;
+
+  /** One day in milliseconds. */
+  const DAY_MS = 24 * HOUR_MS;
+
+  /** The default window: the last seven days. */
+  const SEVEN_DAYS_MS = 7 * DAY_MS;
+
+  /**
+   * Freeze the clock at {@link SUMMARY_NOW}, sign in a fresh admin and drop the
+   * arrange's own dispatch rows.
+   *
+   * The sign-in is the real email-OTP handshake and its send is itself a
+   * dispatch, which would otherwise be inside the window under test.
+   *
+   * @param handle - The identity suffix the harness builds the admin from.
+   * @returns The signed-in caller.
+   */
+  async function windowedAdmin(handle: string): Promise<AdminCaller> {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(SUMMARY_NOW);
+    const caller = await signInPlatformAdmin(app, handle);
+    await app.db.collection(COLLECTIONS.dispatches).deleteMany({});
+    return caller;
+  }
+
+  it("I8: defaults to the last 7 days and echoes both computed boundaries", async () => {
+    const caller = await windowedAdmin("op147-summary-default");
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - HOUR_MS),
+    });
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - 8 * DAY_MS),
+    });
+
+    const response = await summary("", caller.cookie);
+    const body = await bodyOf<DispatchSummaryBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    // The window is closed without a query: `to` is the clock and `from` is
+    // seven days before it, both echoed as ISO-8601 UTC — never `""`.
+    expect(body.from).toBe(new Date(SUMMARY_NOW.getTime() - SEVEN_DAYS_MS).toISOString());
+    expect(body.to).toBe(SUMMARY_NOW.toISOString());
+    expect(body.groupBy).toBe("typeKey");
+    // The 8-day-old row is outside the default window; the 1-hour-old one is in.
+    expect(body.total).toBe(1);
+    expect(body.buckets.map((bucket) => bucket.key)).toEqual(["collab.invite.sent"]);
+    expect(body.buckets[0]?.total).toBe(1);
+  });
+
+  it("I8: keeps a supplied from and closes the window at the clock", async () => {
+    const caller = await windowedAdmin("op147-summary-from-only");
+    const fromIso = new Date(SUMMARY_NOW.getTime() - 30 * DAY_MS).toISOString();
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - 8 * DAY_MS),
+    });
+    await seedDispatch({
+      typeKey: "account.welcome",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - HOUR_MS),
+    });
+
+    const response = await summary(`from=${fromIso}`, caller.cookie);
+    const body = await bodyOf<DispatchSummaryBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.from).toBe(fromIso);
+    expect(body.to).toBe(SUMMARY_NOW.toISOString());
+    // 30 days back reaches the 8-day-old row that the default window excluded.
+    expect(body.total).toBe(2);
+    expect(body.buckets.map((bucket) => bucket.key)).toEqual([
+      "account.welcome",
+      "collab.invite.sent",
+    ]);
+  });
+
+  it("I8: derives from as to − 7 days when only to is supplied", async () => {
+    const caller = await windowedAdmin("op147-summary-to-only");
+    const toIso = new Date(SUMMARY_NOW.getTime() - 8 * DAY_MS).toISOString();
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - 8 * DAY_MS),
+    });
+    await seedDispatch({
+      typeKey: "account.welcome",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - HOUR_MS),
+    });
+
+    const response = await summary(`to=${toIso}`, caller.cookie);
+    const body = await bodyOf<DispatchSummaryBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.to).toBe(toIso);
+    expect(body.from).toBe(
+      new Date(SUMMARY_NOW.getTime() - 8 * DAY_MS - SEVEN_DAYS_MS).toISOString()
+    );
+    // The window ends eight days ago, so the hour-old row is outside it.
+    expect(body.total).toBe(1);
+    expect(body.buckets.map((bucket) => bucket.key)).toEqual(["collab.invite.sent"]);
+  });
+
+  it("I8: treats a blank from and to as absent and answers the default window", async () => {
+    const caller = await windowedAdmin("op147-summary-blank");
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - HOUR_MS),
+    });
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date(SUMMARY_NOW.getTime() - 8 * DAY_MS),
+    });
+
+    const blank = await summary("from=&to=", caller.cookie);
+    const blankBody = await bodyOf<DispatchSummaryBody>(blank);
+
+    expect(blank.status).toBe(200);
+    expectContractResponse(blank, blankBody);
+    // Blank is not a supplied boundary: it must never echo as `""`.
+    expect(blankBody.from).toBe(new Date(SUMMARY_NOW.getTime() - SEVEN_DAYS_MS).toISOString());
+    expect(blankBody.to).toBe(SUMMARY_NOW.toISOString());
+    expect(blankBody.total).toBe(1);
+
+    const implicit = await summary("", caller.cookie);
+    expect(await bodyOf<DispatchSummaryBody>(implicit)).toEqual(blankBody);
+  });
+
+  it("I8: echoes a supplied boundary verbatim, never re-serialized", async () => {
+    const caller = await windowedAdmin("op147-summary-echo");
+    // An ISO instant with a +05:30 offset: the same moment as 2027-01-09T18:30Z,
+    // but not the form `toISOString()` would produce.
+    const suppliedFrom = "2027-01-10T00:00:00.000+05:30";
+    const suppliedTo = "2027-01-12T00:00:00.000Z";
+    await seedDispatch({
+      typeKey: "collab.invite.sent",
+      status: "sent",
+      queuedAt: new Date("2027-01-11T00:00:00.000Z"),
+    });
+
+    const response = await summary(
+      `from=${encodeURIComponent(suppliedFrom)}&to=${suppliedTo}`,
+      caller.cookie
+    );
+    const body = await bodyOf<DispatchSummaryBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.from).toBe(suppliedFrom);
+    expect(body.to).toBe(suppliedTo);
+    expect(body.total).toBe(1);
+  });
+});
+
+/**
+ * `queuedAt` is a read-side degradation, never a write permission (ADR-1015
+ * §D3, finding F3 of the OP-147 landing review).
+ *
+ * Schema §19.5 requires the writer to set `queuedAt` on every row. A legacy or
+ * hand-edited row that violates that requirement must not 500 the whole page:
+ * the list row's `queuedAt` becomes `string | null` (mapped through
+ * `isoOrNull`), and the cursor key extractor degrades to `0` so a page that
+ * ends on a corrupt row still answers `200`. The accepted consequence, recorded
+ * in ADR-1015, is that such a page is terminal for the `queuedAt`-keyed
+ * continuation.
+ */
+describe("GET /admin/notification-dispatches — a corrupt queuedAt (§9.5)", () => {
+  /**
+   * Insert one dispatch row that violates §19.5 by carrying no `queuedAt`.
+   *
+   * @param overrides - The fields the case is about.
+   * @param id - An explicit 24-hex `_id`, so a case can pin the sort order of
+   *   two rows that carry no `queuedAt` at all.
+   * @returns The inserted row's `_id`.
+   */
+  async function seedRowWithoutQueuedAt(
+    overrides: Parameters<typeof makeDispatchRow>[0] = {},
+    id?: string
+  ): Promise<ObjectId> {
+    const row = makeDispatchRow(overrides);
+    delete row.queuedAt;
+    if (id !== undefined) {
+      row._id = new ObjectId(id);
+    }
+    const result = await app.db.collection(COLLECTIONS.dispatches).insertOne(row);
+    return result.insertedId;
+  }
+
+  it("I9: serves the corrupt row with queuedAt null and leaves the valid row unchanged", async () => {
+    const recipient = new ObjectId();
+    const queuedAt = new Date("2026-12-01T00:00:00.000Z");
+    const valid = await seedDispatch({
+      userId: recipient,
+      typeKey: "account.welcome",
+      status: "sent",
+      queuedAt,
+    });
+    const corrupt = await seedRowWithoutQueuedAt({
+      userId: recipient,
+      typeKey: "collab.invite.sent",
+      status: "sent",
+    });
+
+    const response = await list(`userId=${recipient.toHexString()}`);
+    const body = await bodyOf<DispatchListBody>(response);
+
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.data.map((row) => row.id)).toEqual([valid.toHexString(), corrupt.toHexString()]);
+    const served = body.data.find((row) => row.id === corrupt.toHexString());
+    // One null cell, not a failed page: the fault is surfaced, not swallowed
+    // into a 500 for every other row on it.
+    expect(served?.queuedAt).toBeNull();
+    expect(served?.typeKey).toBe("collab.invite.sent");
+    expect(body.data.find((row) => row.id === valid.toHexString())?.queuedAt).toBe(
+      queuedAt.toISOString()
+    );
+  });
+
+  it("I9: answers 200 when the page ends on the corrupt row and its cursor is followable", async () => {
+    const recipient = new ObjectId();
+    const newest = await seedDispatch({
+      userId: recipient,
+      queuedAt: new Date("2026-12-02T00:00:00.000Z"),
+    });
+    // Two rows with no `queuedAt`: MongoDB sorts a missing field last (desc),
+    // and their `_id` tiebreak puts the higher id first. With `limit=2` the
+    // page is `[newest, corruptHigh]`, so the cursor key is extracted from a row
+    // that has no `queuedAt` — the second dereference the decision hardens.
+    const corruptHigh = await seedRowWithoutQueuedAt(
+      { userId: recipient },
+      "660000000000000000000002"
+    );
+    await seedRowWithoutQueuedAt({ userId: recipient }, "660000000000000000000001");
+
+    const first = await list(`userId=${recipient.toHexString()}&limit=2`);
+    const firstBody = await bodyOf<DispatchListBody>(first);
+
+    expect(first.status).toBe(200);
+    expectContractResponse(first, firstBody);
+    expect(firstBody.data.map((row) => row.id)).toEqual([
+      newest.toHexString(),
+      corruptHigh.toHexString(),
+    ]);
+    expect(firstBody.data[1]?.queuedAt).toBeNull();
+    expect(firstBody.page).toMatchObject({ hasMore: true, limit: 2 });
+    const cursor = firstBody.page.nextCursor;
+    expect(typeof cursor).toBe("string");
+
+    const second = await list(`userId=${recipient.toHexString()}&limit=2&cursor=${cursor ?? ""}`);
+    const secondBody = await bodyOf<DispatchListBody>(second);
+
+    // The continuation is answered, not 500, and — per ADR-1015 §D3 — it is
+    // terminal for the `queuedAt`-keyed walk: the degraded key (epoch) matches
+    // no row, so a corrupt row is never re-served and no cursor follows it.
+    expect(second.status).toBe(200);
+    expectContractResponse(second, secondBody);
+    expect(secondBody.data).toEqual([]);
+    expect(secondBody.page).toEqual({ nextCursor: null, hasMore: false, limit: 2 });
+  });
 });
