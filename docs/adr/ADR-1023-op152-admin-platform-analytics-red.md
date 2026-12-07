@@ -9,14 +9,19 @@
   ADR-1022's). At this base the four pool-mirror cells read `1023`; they advance
   to `1024`, no cell is lowered.
 - **Consumers:** `apps/web/src/test/integration/admin-analytics-overview.test.ts`,
-  `apps/web/src/test/integration/admin-analytics-series.test.ts`. The modules the
-  GREEN owes: `apps/web/src/server/analytics/platform-metrics.ts`,
+  `apps/web/src/test/integration/admin-analytics-series.test.ts`, and — added by
+  the GREEN — `apps/web/src/server/analytics/platform-metrics.ts`,
   `apps/web/src/server/analytics/platform-delta.ts`,
   `apps/web/src/server/analytics/buckets.ts`,
   `apps/web/src/server/analytics/revenue.ts`,
-  `apps/web/src/app/api/v1/admin/analytics/{overview,series,top-tenants}/route.ts`,
-  `apps/web/src/app/api/v1/admin/analytics/rollup/route.ts`, the four §9.11
-  registry entries and the regenerated `docs/openapi.json`.
+  `apps/web/src/server/analytics/daily.ts`,
+  `apps/web/src/server/jobs/analytics-rollup.ts`,
+  `apps/web/src/server/http/route-registry.ts` and the four
+  `apps/web/src/app/api/v1/admin/analytics/overview/route.ts`,
+  `apps/web/src/app/api/v1/admin/analytics/series/route.ts`,
+  `apps/web/src/app/api/v1/admin/analytics/top-tenants/route.ts`,
+  `apps/web/src/app/api/v1/admin/analytics/rollup/route.ts` handlers, the four
+  §9.11 registry entries and the regenerated `docs/openapi.json`.
 - References: contract §9.11, §9.1, §9.7, §4.5, §10.2, §0.6, §0.10, §0.15,
   Appendix A.2; schema §20.1, §14.1, §14.3; ADR-0918 (the IST day window and the
   `platform` scope row), ADR-0924 (revenue in the rollup), ADR-0640 (the tenant
