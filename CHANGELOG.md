@@ -1,3 +1,9 @@
+## [1.108.3](https://github.com/yahodu/openpic-webapp/compare/v1.108.2...v1.108.3) (2026-12-07)
+
+### Bug Fixes
+
+- **admin:** OP-147 log a rejected resend as notification.dispatch_failed ([#1103](https://github.com/yahodu/openpic-webapp/issues/1103)) ([a247ea4](https://github.com/yahodu/openpic-webapp/commit/a247ea4401d15c37182dc6b17bdd9c1be1bf6fec))
+
 ## [1.108.2](https://github.com/yahodu/openpic-webapp/compare/v1.108.1...v1.108.2) (2026-12-07)
 
 ### Bug Fixes
