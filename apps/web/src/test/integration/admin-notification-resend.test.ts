@@ -2,7 +2,7 @@ import { ObjectId } from "mongodb";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * The failing-send seam (ADR-1015 §D1).
+ * The failing-send seam (the OP-147 follow-up decision §D1).
  *
  * The route reads its transport from `@/server/services/notification-transport`
  * — the documented "routes depend on services, never on `@/server/adapters/**`"
@@ -572,8 +572,8 @@ describe("the admin label on the resend (§9.1)", () => {
 });
 
 /**
- * The rejected-send pack (ADR-1015 §D1, findings F1/F4 of the OP-147 landing
- * review).
+ * The rejected-send pack (the OP-147 follow-up decision §D1, findings F1/F4 of
+ * the OP-147 landing review).
  *
  * A resend's transport call can reject — a provider timeout, an HTTP refusal —
  * and today that rejection aborts `defineAdminMutation`'s transaction, so the
@@ -589,7 +589,7 @@ describe("the admin label on the resend (§9.1)", () => {
  * serves `lastError`). A retryable row is what the `notification-dispatch-retry`
  * cron sweeps; that sweep is not pinned here.
  */
-describe("POST /admin/notifications:resend — a rejected transport send (§9.5, ADR-1015 §D1)", () => {
+describe("POST /admin/notifications:resend — a rejected transport send (§9.5, follow-up decision §D1)", () => {
   /**
    * The instant every rejected-send case runs at.
    *
