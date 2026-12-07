@@ -61,10 +61,11 @@ import { readDirectoryEntries, readTextFile } from "../helpers/adr-source-refere
  *     of holders or line numbers. It is pinned because a selector that read only
  *     the open-ended row would satisfy both rules vacuously.
  *   - **No ADR number is minted for this guard** (`Consumes: none`, card
- *     `t_cc17cc8b`): the card forbids an ADR file, a ledger row and any
- *     `docs/adr/README.md` change in this diff, so the contract is recorded in
- *     this docblock, the module docblock, the PR body and the handoff instead of
- *     in `ADR-0302`'s invariant table.
+ *     `t_cc17cc8b`): the invariant is tabulated once — row (x) of `0302`'s
+ *     `## Decision` table — and its contract is §14 of that record. This docblock
+ *     and the module docblock state the _why_ and the structural selector;
+ *     neither is a second home for the list, and neither restates how many
+ *     guards there are.
  */
 
 /**
