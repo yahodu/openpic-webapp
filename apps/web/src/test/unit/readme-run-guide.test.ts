@@ -1,0 +1,557 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+/**
+ * The README is the repository's run book: a person who has never seen this
+ * tree, or an agent woken on a fresh checkout with no prior context, is
+ * expected to reach a serving API using nothing but this document. That claim
+ * decays silently — a variable added to `.env.example` and never mentioned, a
+ * script renamed under a README that still prints the old name, a link to a
+ * document that moved, a prerequisite number that drifted from `package.json`.
+ * None of those break the build, so nothing catches them.
+ *
+ * These pins are the mechanical half of the run book's contract. They read the
+ * real tree (`readme-badges.test.ts` is the precedent) and never the network:
+ *
+ *   1. **Environment census, both directions.** Every key in `.env.example`
+ *      appears in `README.md`, and the Configuration section names no
+ *      `SCREAMING_SNAKE` token that `.env.example` does not carry. A guide that
+ *      omits a knob is incomplete; a guide that invents one sends the reader to
+ *      set a variable the process ignores.
+ *   2. **The boot contract behind the guide.** A copy of `.env.example`
+ *      validates through the real `getConfig()`, and the variables whose
+ *      *absence* refuses to boot are exactly the ones the README's
+ *      `Required to boot` paragraph lists. This is what makes the README's
+ *      suite of "works locally" claims executable instead of aspirational:
+ *      `apps/web/src/server/config/env.ts` caches its first parse, so each
+ *      probe re-imports the module after `vi.resetModules()`.
+ *   3. **Commands that exist.** Every `pnpm <name>` the guide prints resolves to
+ *      a script in the root `package.json` (or is a package-manager builtin the
+ *      guide is allowed to use), and the quickstart materialises a running
+ *      server in the documented order — install, create the indexes, start,
+ *      read the health endpoint.
+ *   4. **Sections a consumer looks for**, **declared prerequisites** and
+ *      **resolvable relative links**.
+ *
+ * The guide is a document, so the assertions are about text, but every text
+ * assertion here is tied to a fact read from a code artifact (`package.json`,
+ * `.env.example`, `env.ts`, the file system) rather than to a hand-copied
+ * string. A future rewrite that keeps the repository's behaviour can reword
+ * freely; a rewrite that drops a variable, renames a script, or links a file
+ * that no longer exists reds here, and the failure message names what is
+ * missing.
+ *
+ * Record: ADR-1027 (`docs/adr/ADR-1027-readme-run-guide-census.md`) decides that
+ * the README carries the run guide and that these pins guard it.
+ */
+
+/** Absolute path of the repository root, resolved from this spec's location. */
+const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
+
+/** The README under test, read once — every case asserts against this text. */
+const README = readRepositoryFile("README.md");
+
+/**
+ * Read one repository file as UTF-8 text.
+ *
+ * @param relativePath - Path from the repository root.
+ * @returns The file's contents.
+ */
+function readRepositoryFile(relativePath: string): string {
+  return readFileSync(resolve(REPO_ROOT, relativePath), "utf8");
+}
+
+/**
+ * Parse a dotenv-shaped file into its key/value pairs.
+ *
+ * Only `KEY=value` lines count; comments and blank lines are skipped, and the
+ * value is taken verbatim after the first `=`. A file that yields no keys
+ * throws, because every census below would otherwise pass vacuously.
+ *
+ * @param relativePath - Path from the repository root.
+ * @returns The declared keys and their values.
+ */
+function envFileOf(relativePath: string): Record<string, string> {
+  const values: Record<string, string> = {};
+
+  for (const line of readRepositoryFile(relativePath).split("\n")) {
+    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/u.exec(line.trim());
+    const key = match?.at(1);
+    const value = match?.at(2);
+    if (key === undefined || value === undefined) {
+      continue;
+    }
+
+    values[key] = value;
+  }
+
+  if (Object.keys(values).length === 0) {
+    throw new Error(`${relativePath} declares no KEY=value lines`);
+  }
+
+  return values;
+}
+
+/** Every key `.env.example` carries — the census's source of truth. */
+const ENV_EXAMPLE = envFileOf(".env.example");
+const ENV_EXAMPLE_KEYS = Object.keys(ENV_EXAMPLE);
+
+/**
+ * Drop fenced code blocks from the source text.
+ *
+ * A heading or a link inside a fence renders as literal text, not as structure,
+ * so the heading census and the link census read the document without them. An
+ * unbalanced fence swallows the rest of the file, which makes those censuses
+ * empty and fails them loudly instead of passing.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The same text with every fenced block removed.
+ */
+function withoutFencedCodeBlocks(markdown: string): string {
+  const kept: string[] = [];
+  let inFence = false;
+
+  for (const line of markdown.split("\n")) {
+    if (/^\s{0,3}(?:```|~~~)/u.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+
+    if (!inFence) {
+      kept.push(line);
+    }
+  }
+
+  return kept.join("\n");
+}
+
+/**
+ * The level-two headings of the README, in document order.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns Each `## ` heading's text, trimmed.
+ */
+function headingsOf(markdown: string): string[] {
+  return [...withoutFencedCodeBlocks(markdown).matchAll(/^##[ \t]+(.+)$/gmu)].map(([, text = ""]) =>
+    text.trim()
+  );
+}
+
+/**
+ * Extract every `SCREAMING_SNAKE` token written inside an inline code span.
+ *
+ * Variables are always quoted in this documentation, and the shape is what
+ * distinguishes an environment variable from prose, so the census reads only
+ * backticked tokens. Two leading characters are required so ordinary English
+ * words cannot be mistaken for a key.
+ *
+ * @param markdown - Markdown fragment to scan.
+ * @returns The distinct tokens, sorted.
+ */
+function backtickedEnvTokensOf(markdown: string): string[] {
+  const tokens = new Set<string>();
+
+  for (const match of markdown.matchAll(/`([A-Z][A-Z0-9_]{2,})`/gu)) {
+    const token = match.at(1);
+    if (token !== undefined) {
+      tokens.add(token);
+    }
+  }
+
+  return [...tokens].sort();
+}
+
+/**
+ * Slice the README's Configuration section out of the document.
+ *
+ * The section runs from its `## ` heading to the next `## ` heading. A missing
+ * heading throws: the census must not silently scan an empty string.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The Configuration section's markdown.
+ */
+function configurationSectionOf(markdown: string): string {
+  const start = markdown.search(/^##[ \t]+.*Configuration.*$/mu);
+  if (start === -1) {
+    throw new Error("README.md has no `## … Configuration …` heading");
+  }
+
+  const rest = markdown.slice(start).split("\n");
+  rest.shift();
+  const nextHeading = rest.findIndex((line) => /^##[ \t]+/u.test(line));
+  if (nextHeading === -1) {
+    throw new Error("README.md's Configuration section is the last section in the document");
+  }
+
+  return rest.slice(0, nextHeading).join("\n");
+}
+
+/**
+ * Return the README bullet that states what refuses to boot.
+ *
+ * The bullet is found by its phrase `Required to boot`, and the returned text is
+ * that line plus its wrapped continuation lines — the slice stops at the next
+ * bullet or blank line, so a neighbouring bullet's variables cannot leak into
+ * the set the assertion compares. A missing bullet throws, so the assertion that
+ * follows cannot compare against an empty set.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The bullet's markdown, continuation lines included.
+ */
+function requiredToBootParagraphOf(markdown: string): string {
+  const lines = withoutFencedCodeBlocks(markdown).split("\n");
+  const start = lines.findIndex((line) => /Required to boot/iu.test(line));
+  const first = lines.at(start);
+
+  if (start === -1 || first === undefined) {
+    throw new Error(
+      "README.md has no bullet carrying the phrase `Required to boot` — the boot contract must be stated in the Configuration section"
+    );
+  }
+
+  const bullet = [first];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "" || /^\s*(?:[-*+]|\d+\.)\s/u.test(line)) {
+      break;
+    }
+
+    bullet.push(line);
+  }
+
+  return bullet.join("\n");
+}
+
+/** One boot attempt against the real `getConfig()`. */
+interface BootOutcome {
+  /** `true` when the environment validated. */
+  readonly booted: boolean;
+  /** The key names `ConfigError` reported; empty when the environment booted. */
+  readonly keys: readonly string[];
+}
+
+/**
+ * Validate one environment through the application's real configuration module.
+ *
+ * `getConfig()` caches its first successful parse in module scope, so the module
+ * is reset before every probe: without that, the second probe would read the
+ * first probe's frozen config and every removal would look bootable. Every
+ * `.env.example` key is stubbed to `undefined` first, so the ambient test
+ * process cannot supply a value the probe deleted; `vi.unstubAllEnvs()` in the
+ * file-level `afterEach` restores the process.
+ *
+ * @param env - The environment to validate, as the process would see it.
+ * @returns Whether it booted, and the key names it refused on.
+ */
+async function bootWith(env: Readonly<Record<string, string>>): Promise<BootOutcome> {
+  for (const key of ENV_EXAMPLE_KEYS) {
+    vi.stubEnv(key, undefined);
+  }
+  for (const [key, value] of Object.entries(env)) {
+    vi.stubEnv(key, value);
+  }
+
+  vi.resetModules();
+  const { ConfigError, getConfig } = await import("@/server/config/env");
+
+  try {
+    getConfig();
+    return { booted: true, keys: [] };
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      return { booted: false, keys: error.keys };
+    }
+
+    throw error;
+  }
+}
+
+/**
+ * Collect the strings the guide presents as commands.
+ *
+ * A command is text a reader copies, so only fenced-block bodies and inline code
+ * spans count. Prose that mentions the package manager ("pnpm 11 through
+ * Corepack") therefore cannot produce a command token.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The code bodies and spans, in document order.
+ */
+function codeFragmentsOf(markdown: string): string[] {
+  const fragments: string[] = [...markdown.matchAll(/`([^`\n]+)`/gu)].map(([, body = ""]) => body);
+
+  for (const match of markdown.matchAll(
+    /^[ \t]{0,3}(?:```|~~~)[a-z]*\n([\s\S]*?)^[ \t]{0,3}(?:```|~~~)$/gmu
+  )) {
+    const body = match.at(1);
+    if (body !== undefined) {
+      fragments.push(body);
+    }
+  }
+
+  return fragments;
+}
+
+/**
+ * The `pnpm` sub-commands the guide prints.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The distinct sub-command names, sorted.
+ */
+function pnpmSubcommandsOf(markdown: string): string[] {
+  const names = new Set<string>();
+
+  for (const fragment of codeFragmentsOf(markdown)) {
+    for (const match of fragment.matchAll(/(?:^|[\s;&|(])pnpm[ \t]+([a-z][a-z0-9:_-]*)/gmu)) {
+      const name = match.at(1);
+      if (name !== undefined) {
+        names.add(name);
+      }
+    }
+  }
+
+  return [...names].sort();
+}
+
+/**
+ * Package-manager builtins the guide may print instead of a repository script.
+ *
+ * Deliberately short and exact: this list exists so `pnpm install` and
+ * `pnpm exec` are legal, not so an unknown command can be waved through.
+ */
+const PNPM_BUILTINS: readonly string[] = [
+  "add",
+  "dlx",
+  "exec",
+  "install",
+  "outdated",
+  "remove",
+  "run",
+  "update",
+  "why",
+];
+
+/** The root manifest, read once. */
+interface RootManifest {
+  readonly scriptNames: readonly string[];
+  /** The minimum Node.js major.minor `engines.node` requires, e.g. `22.12`. */
+  readonly nodeMinimum: string;
+  /** The pnpm major `packageManager` pins, e.g. `11`. */
+  readonly pnpmMajor: string;
+}
+
+/**
+ * Read the facts the guide must agree with out of the root `package.json`.
+ *
+ * @returns The script names and the declared toolchain versions.
+ */
+function rootManifestOf(): RootManifest {
+  const manifest: unknown = JSON.parse(readRepositoryFile("package.json"));
+  if (typeof manifest !== "object" || manifest === null) {
+    throw new Error("package.json is not a JSON object");
+  }
+
+  const { engines, packageManager, scripts } = manifest as {
+    readonly engines?: { readonly node?: string };
+    readonly packageManager?: string;
+    readonly scripts?: Record<string, string>;
+  };
+
+  const nodeMinimum = /(\d+\.\d+)/u.exec(engines?.node ?? "")?.at(1);
+  if (nodeMinimum === undefined) {
+    throw new Error("package.json declares no `engines.node` major.minor");
+  }
+
+  const pnpmMajor = /^pnpm@(\d+)\./u.exec(packageManager ?? "")?.at(1);
+  if (pnpmMajor === undefined) {
+    throw new Error("package.json declares no `packageManager: pnpm@<major>.<minor>…`");
+  }
+
+  return { scriptNames: Object.keys(scripts ?? {}), nodeMinimum, pnpmMajor };
+}
+
+/**
+ * The relative link targets the README declares.
+ *
+ * Absolute URLs, anchor-only links and mail links are not repository paths, so
+ * they are out of scope; everything else is resolved against the repository
+ * root, with the URL encoding GitHub applies (`docs/API%20Contract.md`) decoded
+ * and any `#anchor` suffix dropped.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The decoded repository-relative targets, sorted.
+ */
+function relativeLinkTargetsOf(markdown: string): string[] {
+  const targets = new Set<string>();
+
+  for (const match of withoutFencedCodeBlocks(markdown).matchAll(/!?\[[^\]]*\]\(([^)\s]+)\)/gu)) {
+    const raw = match.at(1);
+    if (raw === undefined || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(raw)) {
+      continue;
+    }
+
+    targets.add(decodeURIComponent(raw.split("#").at(0) ?? ""));
+  }
+
+  return [...targets].sort();
+}
+
+/**
+ * The section keywords a README of this shape must carry.
+ *
+ * A heading matches when its text contains the keyword, so emoji, "Getting
+ * started" in place of "Quickstart" and other legitimate rewordings stay free —
+ * the requirement is that the section exists, not that it is spelled one way.
+ * `quickstart` and `getting started` are alternatives, merged below.
+ */
+const REQUIRED_SECTION_KEYWORDS: readonly (readonly string[])[] = [
+  ["quickstart", "getting started"],
+  ["configuration"],
+  ["scripts"],
+  ["testing"],
+  ["deployment"],
+  ["troubleshooting"],
+  ["contributing"],
+  ["security"],
+  ["license"],
+];
+
+/**
+ * The quickstart's commands, in the order a fresh clone needs them.
+ *
+ * Each entry is matched against the whole document; the case asserts both
+ * presence and order, because `pnpm db:ensure-indexes` before
+ * `pnpm install --frozen-lockfile` is not a working recipe even though both
+ * commands appear.
+ */
+const QUICKSTART_STEPS: readonly string[] = [
+  "pnpm install --frozen-lockfile",
+  "pnpm db:ensure-indexes",
+  "pnpm dev",
+  "/api/v1/health",
+];
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("README environment-variable census", () => {
+  it("names every variable the example environment file carries", () => {
+    const missing = ENV_EXAMPLE_KEYS.filter((key) => !README.includes(`\`${key}\``));
+
+    expect(
+      missing,
+      `README.md does not name these .env.example keys: ${missing.join(", ")}`
+    ).toEqual([]);
+  });
+
+  it("names no variable in its Configuration section that the example file does not carry", () => {
+    const carried = new Set(ENV_EXAMPLE_KEYS);
+    const invented = backtickedEnvTokensOf(configurationSectionOf(README)).filter(
+      (token) => !carried.has(token)
+    );
+
+    expect(
+      invented,
+      `README.md's Configuration section names tokens .env.example does not carry: ${invented.join(", ")}`
+    ).toEqual([]);
+  });
+});
+
+describe("README boot contract", () => {
+  it("boots the configuration from an unmodified copy of the example environment file", async () => {
+    const outcome = await bootWith(ENV_EXAMPLE);
+
+    expect(
+      outcome,
+      `a copy of .env.example refuses to boot on: ${outcome.keys.join(", ")}`
+    ).toEqual({ booted: true, keys: [] });
+  });
+
+  it("lists exactly the variables whose absence refuses to boot", async () => {
+    const refusedWhenAbsent: string[] = [];
+
+    for (const key of ENV_EXAMPLE_KEYS) {
+      const withoutKey = { ...ENV_EXAMPLE };
+      Reflect.deleteProperty(withoutKey, key);
+
+      if (!(await bootWith(withoutKey)).booted) {
+        refusedWhenAbsent.push(key);
+      }
+    }
+
+    const documented = backtickedEnvTokensOf(requiredToBootParagraphOf(README));
+
+    expect(
+      documented,
+      `variables whose absence refuses to boot: ${refusedWhenAbsent.sort().join(", ")}`
+    ).toEqual(refusedWhenAbsent.sort());
+  });
+});
+
+describe("README run instructions", () => {
+  it("carries a section for each thing a reader of this repository looks for", () => {
+    const headings = headingsOf(README).map((heading) => heading.toLowerCase());
+    const missing = REQUIRED_SECTION_KEYWORDS.filter(
+      (keywords) =>
+        !headings.some((heading) => keywords.some((keyword) => heading.includes(keyword)))
+    ).map((keywords) => keywords.join(" or "));
+
+    expect(missing, `README.md has no section heading for: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  it("prints only package commands that exist in package.json", () => {
+    const manifest = rootManifestOf();
+    const known = new Set([...manifest.scriptNames, ...PNPM_BUILTINS]);
+    const unknown = pnpmSubcommandsOf(README).filter((name) => !known.has(name));
+
+    expect(
+      unknown,
+      `README.md prints these pnpm sub-commands that are neither scripts nor builtins: ${unknown.join(", ")}`
+    ).toEqual([]);
+  });
+
+  it("materialises a running server in the documented order", () => {
+    const positions = QUICKSTART_STEPS.map((step) => README.indexOf(step));
+    const absent = QUICKSTART_STEPS.filter((_, index) => (positions.at(index) ?? -1) === -1);
+
+    expect(absent, `README.md never shows: ${absent.join(", ")}`).toEqual([]);
+
+    const ordered = positions.every((position, index) => {
+      if (index === 0) {
+        return true;
+      }
+
+      const previous = positions.at(index - 1);
+      return previous === undefined || position > previous;
+    });
+    expect(
+      ordered,
+      `README.md's quickstart steps are out of order: ${QUICKSTART_STEPS.map((step, index) => `${step}@${String(positions.at(index) ?? -1)}`).join(", ")}`
+    ).toBe(true);
+  });
+
+  it("declares the Node.js and pnpm versions package.json requires", () => {
+    const manifest = rootManifestOf();
+
+    expect(
+      README.includes(manifest.nodeMinimum),
+      `README.md does not state the Node.js minimum \`${manifest.nodeMinimum}\` from package.json`
+    ).toBe(true);
+    expect(
+      new RegExp(`pnpm\\s+${manifest.pnpmMajor}(?!\\d)`, "u").test(README),
+      `README.md does not state the pnpm major \`${manifest.pnpmMajor}\` from package.json`
+    ).toBe(true);
+  });
+
+  it("links only files that exist in the repository", () => {
+    const missing = relativeLinkTargetsOf(README).filter(
+      (target) => !existsSync(resolve(REPO_ROOT, target))
+    );
+
+    expect(missing, `README.md links these paths that do not exist: ${missing.join(", ")}`).toEqual(
+      []
+    );
+  });
+});
