@@ -38,7 +38,7 @@
 [8.1 Data subject requests](#81-data-subject-requests) · [8.2 Consent history & policy acknowledgement](#82-consent-history--policy-acknowledgement)
 
 **Part 9 — Admin**
-[9.1 Admin conventions](#91-admin-conventions) · [9.2 Tenants & users](#92-tenants--users) · [9.3 Plans](#93-plans) · [9.4 Notification catalogue & templates](#94-notification-catalogue--templates) · [9.5 Deliverability forensics](#95-deliverability-forensics) · [9.6 Queue & pipeline health](#96-queue--pipeline-health) · [9.7 Billing operations](#97-billing-operations) · [9.8 DSR queue](#98-dsr-queue) · [9.9 Audit logs](#99-audit-logs) · [9.10 Platform settings](#910-platform-settings)
+[9.1 Admin conventions](#91-admin-conventions) · [9.2 Tenants & users](#92-tenants--users) · [9.3 Plans](#93-plans) · [9.4 Notification catalogue & templates](#94-notification-catalogue--templates) · [9.5 Deliverability forensics](#95-deliverability-forensics) · [9.6 Queue & pipeline health](#96-queue--pipeline-health) · [9.7 Billing operations](#97-billing-operations) · [9.8 DSR queue](#98-dsr-queue) · [9.9 Audit logs](#99-audit-logs) · [9.10 Platform settings](#910-platform-settings) · [9.11 Platform analytics](#911-platform-analytics)
 
 **Part 10 — Machine-to-machine**
 [10.1 Provider webhooks](#101-provider-webhooks) · [10.2 Cron endpoints](#102-cron-endpoints) · [10.3 Worker contract](#103-worker-contract) · [10.4 Queue message envelope](#104-queue-message-envelope)
@@ -3215,6 +3215,77 @@ Exposes the `platformSettings` singleton (schema §20.4). **Every number quoted 
 ```
 
 Validation guards: `gracePeriodDays` 1–60; `reminderDays` strictly increasing and all `< gracePeriodDays`; `leaseMinutes` 1–60; `pollIntervalSeconds` 10–300. `422 setting_out_of_range` otherwise.
+
+## 9.11 Platform analytics
+
+The platform-wide dashboard (OP-152, schema §20.1, §14.3). Every figure is read from the `analyticsDaily` `platform` scope the nightly rollup writes — **plus the `subscriptions` rows for MRR** — and never aggregated from a transactional collection at request time. Money is integer minor units, and the body names its `currency` once.
+
+### `GET /api/v1/admin/analytics/overview?from=&to=`
+
+Auth `admin` · Requires 2FA · `Cache-Control: private, max-age=60` · `ETag` from the newest `dateKey` and `computedAt` it read
+
+```json
+{
+  "from": "2026-01-01",
+  "to": "2026-02-09",
+  "previous": { "from": "2025-11-22", "to": "2025-12-31" },
+  "currency": "INR",
+  "metrics": {
+    "usersSignUps": { "current": 820, "previous": 0, "deltaPercent": null },
+    "imagesUploaded": { "current": 6100, "previous": 5400, "deltaPercent": 13 }
+  },
+  "revenue": { "mrrMinor": 466558, "pastDueCohort": 1 },
+  "tenants": { "byPlan": { "professional": 3 }, "byStatus": { "active": 2 } },
+  "computedAt": "2026-12-06T00:00:00.000Z",
+  "note": "Rolled up nightly. Today's figures are partial."
+}
+```
+
+Every one of the twenty-nine additive metrics is **always** present (a day with no stored row contributes zero). `previous` is the same inclusive length immediately before `from`; `deltaPercent` is `null` when the previous window is zero, never `Infinity` or `NaN`. `byPlan`/`byStatus` count `subscriptions` rows (a free workspace is the absence of a row).
+
+### `GET /api/v1/admin/analytics/series?metric=&from=&to=&granularity=day|week|month`
+
+Auth `admin` · Requires 2FA · Max 366-day range (`422 range_too_large`) · `metric` is one of the twenty-nine (`422 validation_failed` otherwise) · a blank `granularity` is `day`
+
+```json
+{
+  "metric": "imagesUploaded",
+  "from": "2026-01-26",
+  "to": "2026-02-08",
+  "granularity": "week",
+  "series": [
+    { "dateKey": "2026-01-26", "value": 7 },
+    { "dateKey": "2026-02-02", "value": 7 }
+  ],
+  "computedAt": "2026-12-06T00:00:00.000Z",
+  "note": "Rolled up nightly. Today's figures are partial."
+}
+```
+
+Buckets use the rollup's own **Asia/Kolkata** calendar: `week` keys are the Monday that opened the IST week and `month` keys are `YYYY-MM`. A day with no stored row is absent, never a synthetic zero.
+
+### `GET /api/v1/admin/analytics/top-tenants?metric=&from=&to=&limit=`
+
+Auth `admin` · Requires 2FA · `limit` defaults to 10, refused above 50 (`422 validation_failed`)
+
+```json
+{
+  "metric": "imagesUploaded",
+  "from": "2026-01-01",
+  "to": "2026-01-31",
+  "data": [{ "tenantId": "6702f200…", "value": 1200 }],
+  "computedAt": "2026-12-06T00:00:00.000Z",
+  "note": "Rolled up nightly. Today's figures are partial."
+}
+```
+
+Ranked by the metric's sum over the window, descending. A row carries the tenant id and nothing that could name a person (§0.15).
+
+### `POST /api/v1/admin/analytics/rollup?date=YYYY-MM-DD`
+
+Auth `admin` · Requires 2FA · Requires `reason`
+
+Runs the `analytics-rollup` job (§10.2) for that IST day and answers its `CronResult`. Audited as `admin.analytics.rolled_up`.
 
 ---
 
