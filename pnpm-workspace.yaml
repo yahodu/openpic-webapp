@@ -18,10 +18,27 @@ overrides:
   # resolved 8.3.1; patched at >=8.3.3. Remove once the lockfile resolves
   # a patched version on its own.
   vite@<8.3.3: "^8.3.3"
-  # GHSA-q3jh-wrc6-jgq8 / GHSA-8r9p-f939-6h3c — mongodb-memory-server-core
-  # pins `follow-redirects@^1.15.6`, which resolves the vulnerable 1.16.0;
-  # patched at >=1.16.1. Remove once upstream bumps its range.
-  follow-redirects@<1.16.1: "^1.16.1"
+  # GHSA-mrwp-f3q8-3g9p (CVE-2026-116689) — mongodb-memory-server-core pins
+  # `follow-redirects@^1.15.6`, which resolved the vulnerable 1.16.1; patched
+  # at >=1.16.2. Remove once upstream bumps its range.
+  follow-redirects@<1.16.2: "^1.16.2"
+  # GHSA-ghv9-86vm-4v8m (critical) / GHSA-m6qr-m48x-3xhh / GHSA-w3gc-668g-rf8f
+  # — eslint and semantic-release's execa chain resolve `cross-spawn@7.0.6`
+  # under a `^7.0.x` range; patched at 7.1.0, and 7.1.1 closes the third
+  # advisory. Remove once the toolchain resolves 7.1.2 on its own.
+  cross-spawn@<7.1.1: "7.1.2"
+  # GHSA-xjj6-f33q-929c / GHSA-9fm3-97px-rjf6 / GHSA-qrxm-fqhp-jwvm /
+  # GHSA-2m5v-pch6-74hx / GHSA-4w7w-5xrc-9h26 — @actions/http-client and
+  # @semantic-release/github resolve undici 6.29.0 / 7.30.0; patched at
+  # 6.29.1 / 7.30.1. Two lines because the two majors must not be collapsed.
+  undici@>=6.0.0 <6.29.1: "6.29.2"
+  undici@>=7.0.0 <7.30.1: "7.30.5"
+  # GHSA-g3hv-75wg-m249 / GHSA-c859-jr93-m5j4 — @typescript-eslint/
+  # typescript-estree pins `minimatch@^10.2.2`, whose whole line is vulnerable
+  # (patched at 11.0.1, then 11.0.8); scoped to that one parent so eslint's
+  # own minimatch 3.x stays put. Remove when typescript-eslint ships a range
+  # that admits 11.x.
+  "@typescript-eslint/typescript-estree>minimatch": "11.0.10"
 
 audit:
   level: moderate
