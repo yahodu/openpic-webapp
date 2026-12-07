@@ -226,3 +226,46 @@ runs the rollup"` resolves one test, and `next build` typechecks the whole
   `If-None-Match` short-circuit is not, because the pipeline has no conditional
   `GET` stage today and pinning one would invent a transport behaviour in an
   analytics card.
+
+## GREEN addendum (card `t_810956d8`)
+
+Five implementation choices the RED left open, recorded here so the next card
+inherits them rather than re-deciding:
+
+- **The twenty-nine counters ride in a new `platformMetrics` block beside the
+  shipped `metrics` block, on every scope row.** OP-139's suite pins the
+  platform row's `metrics` to _exactly_ the twelve §20.1 keys, so extending that
+  block would red an existing pin. The rollup writes `metrics` (twelve) and
+  `platformMetrics` (twenty-nine) from one pass; the reader projects
+  `platformMetrics` first and falls back to `metrics`, so a seeded or imported
+  row that carries only `metrics` still reads correctly. Tenant and event rows
+  carry both blocks too, which is what makes `top-tenants` rank real rollup
+  data instead of zeros.
+  _Shortcut: the vocabulary lives in a second block until OP-139's key pin
+  moves; merging them then is a one-line read change._
+- **The rollup's sources for the new counters.** Accounts come from
+  `userProfiles` (`createdAt`, `accountCompletedAt`, `primaryTenantId` null),
+  active users from a distinct user id over the day's `session` rows, new
+  workspaces from `tenants.createdAt`, a went-live/ended event from its own
+  `startAt`/`endAt` inside the IST day (not its status, which the sweep may move
+  late), delivery and bounce from the dispatch's `deliveredAt`/`failedAt`, a
+  matched selfie from its profile appearing among the day's `faceMatches`, and
+  collected/refunded money from the ledger row's `kind`. Content counters are
+  attributed to their tenant and event; the platform-level facts (accounts,
+  sessions, workspaces) increment the platform row only.
+- **A day whose only activity is platform-level still writes the platform row.**
+  OP-139's rule was "no synthetic all-zero row"; sign-ups on a day with no
+  content are real activity, so the existence test is now "any counter moved OR
+  any row was scanned".
+- **The ETag input is the newest `dateKey` plus that day's `computedAt`** (D8's
+  "GREEN's choice"), and `computedAt` in the body is the newest stored
+  `computedAt` rather than the request's clock, so two reads of one window agree.
+- **The rollup trigger is an audited admin mutation whose audit target is
+  `{kind: "pipeline", id: "analytics-rollup"}`** — the job is pipeline work, and
+  reusing the existing target vocabulary avoids widening §20.2's kind list for
+  one route. The job writes outside the mutation's transaction (idempotent
+  upserts), so a failed audit write leaves a complete rollup, never a partial one.
+
+The registry gained four §9.11 entries and `docs/openapi.json` was regenerated;
+`docs/API Contract.md` now carries the §9.11 section the conformance suite
+requires to exist as a heading.
