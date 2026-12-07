@@ -34,7 +34,7 @@
  *   again keeps the copy of its first refusal;
  * - and that recorded reason is **cleared by a success**: a reprocessed selfie
  *   that reports `done` with an accepted quality block must not keep — nor
- *   answer on the wire — a stale refusal, because §16.4 never stores
+ *   answer on the wire — a stale refusal, because §10.3.3 never stores
  *   `accepted: true` beside a reason. A `queued` retry keeps it (the route sets
  *   the profile to `failed`, and §6.4 renders the stored reason as the
  *   attendee's `statusDetail` while the retry runs) and a `skipped` item keeps
@@ -465,9 +465,10 @@ describe("when the row already carries a rejection reason", () => {
 
 describe("when a row that already carries a reason later succeeds", () => {
   it("clears the recorded reason and answers with none on the wire", async () => {
-    // The reprocess accepts the photo the earlier attempt refused. §16.4 never
-    // stores `accepted: true` beside a reason, and §6.4's poll reads the row
-    // verbatim (`me/route.ts:283`), so a stale reason would reach the attendee.
+    // The reprocess accepts the photo the earlier attempt refused. §10.3.3
+    // never stores `accepted: true` beside a reason, and §6.4's poll reads the
+    // row verbatim (`me/route.ts:283`), so a stale reason would reach the
+    // attendee.
     const fixture = await confirmedThenRequeued("op175-f5-success");
 
     // Act
