@@ -30,6 +30,31 @@ vi.mock("@/server/services/notification-transport", async (importOriginal) => {
   };
 });
 
+/**
+ * The audit seam — the reverse arm of the "same transaction" claim (§9.1,
+ * ADR-1025 §D1).
+ *
+ * `defineAdminMutation` writes the `auditLogs` row inside the mutation's own
+ * transaction, so a failing sink must roll the mutation's own write back with
+ * it. The double **delegates** to the real writer unless a case arms it with an
+ * `Error`; `adminAuditActor` and every other export stay real.
+ */
+const auditFailure = vi.hoisted((): { error: Error | null } => ({ error: null }));
+
+vi.mock("@/server/audit/audit-log", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/audit/audit-log")>();
+  return {
+    ...actual,
+    writeAuditLog: (
+      session: Parameters<typeof actual.writeAuditLog>[0],
+      entry: Parameters<typeof actual.writeAuditLog>[1]
+    ) =>
+      auditFailure.error === null
+        ? actual.writeAuditLog(session, entry)
+        : Promise.reject(auditFailure.error),
+  };
+});
+
 import { POST as resendDispatch } from "@/app/api/v1/admin/notifications:resend/route";
 import { TransportError } from "@/server/adapters/transport-error";
 import { COLLECTIONS } from "@/server/db/collections";
@@ -162,6 +187,7 @@ afterAll(async () => {
 afterEach(() => {
   vi.useRealTimers();
   transportFailure.error = null;
+  auditFailure.error = null;
 });
 
 beforeEach(async () => {
@@ -745,6 +771,35 @@ describe("POST /admin/notifications:resend — a rejected transport send (§9.5,
     expect(created?.lastError).toEqual({ retryable: false, code: "http", status: 422 });
   });
 
+  it("I6: answers 200 and stores a terminal render_error for a non-TransportError rejection", async () => {
+    const failingAdmin = await frozenAdmin("op147-resend-failed-non-transport");
+    const original = await seedDeliverable();
+    // A bare `Error` is what a transport misconfiguration (`getNotificationTransport()`
+    // itself throwing) and a non-transport rejection both surface as. ADR-1025
+    // §D1 keeps them out of the retry cron by classifying them as a terminal
+    // render error — the behaviour is intended, and until this arm nothing
+    // pinned it.
+    transportFailure.error = new Error("transport unavailable");
+
+    const response = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      failingAdmin.cookie
+    );
+    const body = (await response.json()) as ResendBody;
+
+    // The rejection is a ledger fact, not a server error: the caller reads 200.
+    expect(response.status).toBe(200);
+    expectContractResponse(response, body);
+    expect(body.status).toBe("failed");
+
+    const created = await storedDispatch(new ObjectId(body.dispatchId));
+    expect(created?.status).toBe("failed");
+    // Exactly the classifier's fallback: `retryable: false` so the retry cron
+    // never replays a send the transport refused to build, and no `status` key
+    // the plain error never carried.
+    expect(created?.lastError).toEqual({ retryable: false, code: "render_error" });
+  });
+
   it("I5: charges the cap for a failed attempt, so the 21st rejected send answers 429", async () => {
     const burstAdmin = await frozenAdmin("op147-resend-failed-burst");
     const original = await seedDeliverable();
@@ -779,5 +834,61 @@ describe("POST /admin/notifications:resend — a rejected transport send (§9.5,
     // token exactly like a successful one (§9.5's cap is on attempts).
     expect(beforeDenial).toBe(rowsBeforeBurst + 20);
     expect(await app.db.collection(COLLECTIONS.dispatches).countDocuments({})).toBe(beforeDenial);
+  });
+
+  it("I6: rolls the failed row back with the audit write, and commits both once the sink recovers", async () => {
+    const failingAdmin = await frozenAdmin("op147-resend-audit-rollback");
+    const original = await seedDeliverable();
+    const preImage = await storedDispatch(original);
+    transportFailure.error = new TransportError("Transport request timed out.", {
+      retryable: true,
+      code: "timeout",
+    });
+    // §9.1 writes the audit row inside the mutation's own transaction, so a
+    // sink that rejects must abort the failed-dispatch insert with it. This is
+    // the direction no other arm on this file can see: deleting `{ session }`
+    // from the resend's own `insertOne` leaves every one of them green.
+    auditFailure.error = new Error("audit sink unavailable");
+
+    const rolledBack = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      failingAdmin.cookie
+    );
+    const rolledBackBody = (await rolledBack.json()) as ErrorBody;
+
+    expect(rolledBack.status).toBe(500);
+    expectContractResponse(rolledBack, rolledBackBody);
+    // Neither write survives: the ledger still holds the original row only,
+    // byte-for-byte unchanged, and the audit collection holds nothing. A write
+    // that escaped the transaction would leave one extra dispatch row here.
+    expect(await app.db.collection(COLLECTIONS.dispatches).countDocuments({})).toBe(1);
+    expect(await storedDispatch(original)).toEqual(preImage);
+    expect(await app.db.collection(COLLECTIONS.auditLogs).countDocuments({})).toBe(0);
+
+    // Anti-vacuity: with the sink restored the identical call answers 200 and
+    // commits both writes, so the 500 above measured the transaction and not a
+    // resend the route refuses outright.
+    auditFailure.error = null;
+    const recovered = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      failingAdmin.cookie
+    );
+    const recoveredBody = (await recovered.json()) as ResendBody;
+
+    expect(recovered.status).toBe(200);
+    expectContractResponse(recovered, recoveredBody);
+    expect(recoveredBody.status).toBe("failed");
+
+    expect(await app.db.collection(COLLECTIONS.dispatches).countDocuments({})).toBe(2);
+    const created = await storedDispatch(new ObjectId(recoveredBody.dispatchId));
+    expect(created?.status).toBe("failed");
+    expect(created?.lastError).toEqual({ retryable: true, code: "timeout" });
+
+    const rows = await auditRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      action: "admin.notification.resend",
+      target: { kind: "notification_dispatch", id: recoveredBody.dispatchId },
+    });
   });
 });
