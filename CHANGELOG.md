@@ -1,3 +1,9 @@
+## [1.107.0](https://github.com/yahodu/openpic-webapp/compare/v1.106.1...v1.107.0) (2026-12-07)
+
+### Features
+
+- **admin:** OP-152 platform analytics dashboard endpoints ([#1091](https://github.com/yahodu/openpic-webapp/issues/1091)) ([84aa7ae](https://github.com/yahodu/openpic-webapp/commit/84aa7aedaa41efcf0aff7e2383c7b4ff4a553d79))
+
 ## [1.106.1](https://github.com/yahodu/openpic-webapp/compare/v1.106.0...v1.106.1) (2026-12-07)
 
 ### Bug Fixes
