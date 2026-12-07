@@ -40,7 +40,7 @@ the rejected alternatives are recorded in
 
 | Holder (lane)                       | Reserved range                  | Next free |
 | ----------------------------------- | ------------------------------- | --------- |
-| board-wide / process (orchestrator) | `0300`–`0319`                   | `1026`    |
+| board-wide / process (orchestrator) | `0300`–`0319`                   | `1027`    |
 | OP-96 notifications follow-up       | `0146`–`0179`                   | `0149`    |
 | OP-97 in-app feed                   | `0180`–`0199`                   | `0183`    |
 | OP-94 fan-out                       | `0200`–`0219`                   | `0200`    |
@@ -71,13 +71,13 @@ the rejected alternatives are recorded in
 | OP-124 uploads lane                 | `0720`–`0739`                   | `0722`    |
 | OP-125 uploads lane                 | `0740`–`0759`                   | `0742`    |
 | OP-126 uploads lane                 | `0760`–`0779`                   | `0779`    |
-| OP-129 attendee identity lane       | `0780`–`0798`                   | `1026`    |
+| OP-129 attendee identity lane       | `0780`–`0798`                   | `1027`    |
 | OP-135 worker interface lane        | `0829`–`0848`                   | `0847`    |
-| OP-136 jobs lane                    | `0849`–`0868`                   | `1026`    |
+| OP-136 jobs lane                    | `0849`–`0868`                   | `1027`    |
 | OP-138 compliance lane              | `0898`–`0917`                   | `0912`    |
 | OP-139 jobs & compliance lane       | `0918`–`0937`                   | `0929`    |
 | OP-140 notifications lane           | `0942`–`0961`                   | `0950`    |
-| unallocated (future lanes)          | `0799`+ (20 per lane, in order) | `1026`    |
+| unallocated (future lanes)          | `0799`+ (20 per lane, in order) | `1027`    |
 
 _Frozen pre-policy numbers held by in-flight refs:_ `0143` (OP-96 F2, PR #221),
 `0139`–`0141` (OP-96 round-3), `0131`/`0132` (OP-97 RED, PR #215), `0111`/`0112`
