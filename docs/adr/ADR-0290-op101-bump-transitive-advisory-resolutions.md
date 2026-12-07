@@ -1,7 +1,7 @@
 # ADR-0290 — clear main's 15 Dependabot alerts with four range-scoped `overrides:` entries, without bumping a direct dependency
 
 - **Status:** Accepted · **Date:** 2026-12-07
-- **Card:** OP-101 follow-up (SECURITY/DEPS) `t_fd239f29` · **Branch:** `OP-101-chore-bump-advisories` · **Worktree:** `/root/openpic/openpic-webapp/.worktrees/t_fd239f29`
+- **Card:** OP-101 follow-up (SECURITY/DEPS) `t_fd239f29` · **Branch:** `OP-101-task-bump-advisories` · **Worktree:** `/root/openpic/openpic-webapp/.worktrees/t_fd239f29`
 - **Lane:** OP-101 CI lane-shape, reserved range `0280`–`0299` · **Consumes:** `0290`
 - **Relates to:** [ADR-0301](ADR-0301-ci-audit-dev-vs-prod-scope.md) (the `audit`/`audit-dev` split that makes a dev-scope advisory invisible to the blocking gate — the reason these alerts went unowned), [ADR-0313](ADR-0313-audit-dev-check-run-non-failing.md) (the `audit-dev` job's check-run concludes `success`, so these advisories were reported but never chased), [ADR-0300](ADR-0300-adr-number-range-allocation-policy.md) (range allocation)
 - **Schema:** n/a · **Contract:** n/a (lockfile + workspace overrides only; no application code, no test change)
@@ -25,7 +25,7 @@ The vulnerable resolutions and the fix each needs:
 | ------------------- | -------- | ------------------------- | ------------------- | ----------- |
 | `cross-spawn`       | `7.0.6`  | `< 7.1.0` (×2), `< 7.1.1` | `7.1.0` / `7.1.1`   | development |
 | `follow-redirects`  | `1.16.1` | `>= 1.16.0 <= 1.16.1`     | `1.16.2`            | runtime     |
-| `undici` (6.x line) | `6.29.0` | `< 6.29.1` (×3)           | `6.29.1`            | development |
+| `undici` (6.x line) | `6.29.0` | `< 6.29.1` (×4)           | `6.29.1`            | development |
 | `undici` (7.x line) | `7.30.0` | `< 7.30.1` (×5)           | `7.30.1`            | development |
 | `minimatch`         | `10.2.6` | `< 11.0.1`, `<= 11.0.7`   | `11.0.1` / `11.0.8` | development |
 
