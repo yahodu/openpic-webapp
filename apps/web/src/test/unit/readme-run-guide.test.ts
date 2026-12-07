@@ -867,6 +867,64 @@ function scopeTokensOf(scope: string): string[] {
   return path === leaf ? [path] : [path, leaf];
 }
 
+/**
+ * The phrases the guide may use to name the global coverage scope.
+ *
+ * `vitest.config.ts` states its top-level floors without a path; this README
+ * words that scope as "the whole of the included code". A rewrite may name it
+ * differently, so the plausible spellings are accepted together.
+ */
+const GLOBAL_SCOPE_TOKENS: readonly string[] = [
+  "whole of the included code",
+  "included code",
+  "whole codebase",
+  "globally",
+  "global",
+];
+
+/**
+ * Every percentage one clause states, as a number.
+ *
+ * The comparison is numeric, so a legitimate reformat of the same floor
+ * (`80.0%`) does not red the pin.
+ *
+ * @param text - Prose to scan.
+ * @returns The stated percentages, in reading order.
+ */
+function statedPercentagesOf(text: string): number[] {
+  const percentages: number[] = [];
+
+  for (const match of text.matchAll(/(\d[\d.]*)\s*%/gu)) {
+    const amount = match.at(1);
+    if (amount !== undefined) {
+      percentages.push(Number(amount));
+    }
+  }
+
+  return percentages;
+}
+
+/**
+ * Split the guide's prose into the clauses a reader pairs a scope with a floor
+ * in.
+ *
+ * A sentence boundary, a comma, a semicolon or a coordinating conjunction ends
+ * a clause, so a floor stated in one clause cannot satisfy a scope named in a
+ * sibling clause. A conjunction that names two scopes after a single floor
+ * (`90%` for `server/domain` and `server/services`) still binds both scopes:
+ * the second clause carries no floor of its own and inherits the one it is
+ * coordinated with. Fenced examples are dropped first, so a sample snippet
+ * cannot supply a floor.
+ *
+ * @param markdown - Contents of `README.md`.
+ * @returns The trimmed clauses, in reading order.
+ */
+function coverageClausesOf(markdown: string): string[] {
+  return withoutFencedCodeBlocks(markdown)
+    .split(/(?<=[.;:,!?])\s+|\s+(?:and|but|while|whereas)\s+/u)
+    .map((clause) => clause.trim());
+}
+
 describe("README variable-reference values", () => {
   it("states each variable's local value as .env.example declares it", () => {
     const rows = variableRowsOf(README);
@@ -956,6 +1014,46 @@ describe("README coverage thresholds", () => {
     expect(
       unstated,
       `README.md does not state these coverage floors from vitest.config.ts: ${unstated.join("; ")}`
+    ).toEqual([]);
+  });
+
+  it("binds each coverage floor to a clause that names its own scope", () => {
+    const clauses = coverageClausesOf(README);
+    const unbound: string[] = [];
+
+    for (const threshold of coverageThresholdsOf()) {
+      const tokens =
+        threshold.scope === "global" ? GLOBAL_SCOPE_TOKENS : scopeTokensOf(threshold.scope);
+      const metricNames = Object.keys(threshold.metrics).join(", ");
+      const naming = clauses.flatMap((clause, index) =>
+        tokens.some((token) => clause.includes(token)) ? [index] : []
+      );
+
+      if (naming.length === 0) {
+        unbound.push(
+          `${threshold.scope} (${metricNames}) is stated by no clause naming ${tokens.join(" / ")}`
+        );
+        continue;
+      }
+
+      for (const floor of new Set(Object.values(threshold.metrics))) {
+        const bound = naming.some((index) => {
+          const own = statedPercentagesOf(clauses.at(index) ?? "");
+          const stated = own.length > 0 ? own : statedPercentagesOf(clauses.at(index - 1) ?? "");
+          return stated.includes(floor);
+        });
+
+        if (!bound) {
+          unbound.push(
+            `${threshold.scope} (${metricNames}) sets ${String(floor)}%: no clause naming ${tokens.join(" / ")} states that floor`
+          );
+        }
+      }
+    }
+
+    expect(
+      unbound,
+      `README.md states these coverage floors without binding them to their scope: ${unbound.join("; ")}`
     ).toEqual([]);
   });
 });
