@@ -6,8 +6,10 @@ import { getAppEnv } from "@/server/config/env";
 import { COLLECTIONS } from "@/server/db/collections";
 import { getDb } from "@/server/db/mongo";
 import { appError } from "@/server/http/errors";
+import { getLogger } from "@/server/logging";
 import { createRateLimiter, rateLimitHeaders, type RateLimitRuleRef } from "@/server/rate-limit";
 import { redactAuditSnapshot } from "@/server/admin/audit-redactor";
+import { contactHashPrefix } from "@/server/admin/dispatch-forensics";
 import {
   classifyRedeliveryError,
   resolveDestination,
@@ -158,6 +160,24 @@ export const POST = defineAdminMutation({
       };
     } catch (error) {
       lastError = classifyRedeliveryError(error);
+      // The rejection is a ledger fact, but error-level alerting hears it only
+      // from this line: with the `200` decision the generic `http.error` line is
+      // gone. Same event as fan-out (F-5, ADR-1026). A failing sink must not
+      // turn the `200` into a `500`, so the call cannot escape the `catch`.
+      try {
+        getLogger().error("notification.dispatch_failed", {
+          event: "notification.dispatch_failed",
+          typeKey,
+          channel,
+          code: lastError.code,
+          retryable: lastError.retryable,
+          contactHashPrefix: contactHashPrefix(
+            typeof original.contactHash === "string" ? original.contactHash : null
+          ),
+        });
+      } catch {
+        // A log sink failure is not a dispatch failure.
+      }
     }
 
     const now = systemClock.now();
