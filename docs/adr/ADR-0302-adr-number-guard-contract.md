@@ -916,9 +916,12 @@ mint and the cell advance that must accompany it land in one commit.
 - only line 76 (`OP-136 jobs lane`) set to `1026`: `2 failed | 16 passed (18)`,
   rule 1's message reading
   ``OP-136 jobs lane (README line 76) reads `1026`, not the pool's agreed `1027` (one pool, one cursor)``;
-- `docs/adr/README.md` restored byte-identically to
-  `sha256 3b5ce7911c71ea8a0c8171f8c5e8426a06a495b3cfdfb5c751414abc7f5536af`,
-  back to `18 passed (18)`.
+- `docs/adr/README.md` restored byte-identically — `sha256
+3b5ce7911c71ea8a0c8171f8c5e8426a06a495b3cfdfb5c751414abc7f5536af` at the
+  probe's cut `0fa5dfa8`, and `744b8f58f46755e0fb3b642ff1cf175de0a939b711fcc4fa3ea5afbbb8bd671d`
+  on the trunk this section lands on, which carries PR
+  [#1107](https://github.com/yahodu/openpic-webapp/pull/1107)'s ADR-1025 ledger-row
+  correction and no cell move — back to `18 passed (18)`.
 
 **Review round 1 (artifact lens): APPROVED WITH FINDINGS at `0fa5dfa8`; the only
 finding was this missing registration.** The guard landed on PR
