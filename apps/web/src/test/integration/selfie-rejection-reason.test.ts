@@ -40,6 +40,16 @@
  *   attendee's `statusDetail` while the retry runs) and a `skipped` item keeps
  *   it too (the route publishes no profile status, so the last recorded
  *   refusal still describes the row).
+ *
+ * And on those two arms the kept reason rides beside an **accepted** quality
+ * block: the `$set` writes `quality.accepted` for every outcome that carries a
+ * block (`report/route.ts:248-249`) while the clear is gated on `done` alone
+ * (`report/route.ts:262`). A `queued` retry or a `skipped` item reporting
+ * `{ faceCount: n, accepted: true }` therefore stores — and answers on the wire
+ * — `accepted: true` beside the recorded reason. §10.3.3's "never answers
+ * `accepted: true` beside a refusal" is the `done` arm's rule, not a global
+ * invariant; the last three cases pin the measured shape so the sentence
+ * cannot drift into one it does not hold.
  */
 
 import { ObjectId } from "mongodb";
@@ -543,5 +553,94 @@ describe("when a row that already carries a reason later succeeds", () => {
     expect(stored.processing?.status).toBe("skipped");
     expect(stored.quality?.rejectionReason).toBe("multiple_faces");
     expect(await emittedRejections()).toHaveLength(0);
+  });
+});
+
+describe("when a queued or skipped report carries an accepted quality block", () => {
+  it("stores the accepted block beside the kept reason on a queued retry", async () => {
+    // Neither arm owns a verdict, so the recorded reason survives (§10.3.3).
+    // The accepted block is written for every outcome that carries one
+    // (report/route.ts:248-249) and the clear is gated on `done` alone
+    // (report/route.ts:262), so both halves are stored at once.
+    const fixture = await confirmedThenRequeued("op175-f5-queued-accepted");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      quality: { faceCount: 1, accepted: true },
+      error: { code: "download_failed", message: "object storage answered 503", retryable: true },
+      matchesCreated: 0,
+    });
+
+    // Assert
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.processing?.status).toBe("queued");
+    expect(stored.quality).toEqual({
+      faceCount: 1,
+      accepted: true,
+      rejectionReason: "multiple_faces",
+    });
+    // The route still sets the profile to `failed` (report/route.ts:274-289),
+    // and §6.4 resolves the kept reason into the attendee's `statusDetail`
+    // (status-detail.ts:107), so the refusal's copy survives the retry.
+    expect((await profileRow()).status).toBe("failed");
+    // A retry announces nothing.
+    expect(await emittedRejections()).toHaveLength(0);
+  });
+
+  it("stores the accepted block beside the kept reason on a skipped item", async () => {
+    const fixture = await confirmedThenRequeued("op175-f5-skipped-accepted");
+
+    // Act
+    const answer = await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "skipped",
+      quality: { faceCount: 1, accepted: true },
+      matchesCreated: 0,
+    });
+
+    // Assert
+    expect(answer).toEqual({ applied: 1, leaseLost: 0, rejected: [] });
+    const stored = await storedSelfie(fixture.selfieId);
+    expect(stored.processing?.status).toBe("skipped");
+    expect(stored.quality).toEqual({
+      faceCount: 1,
+      accepted: true,
+      rejectionReason: "multiple_faces",
+    });
+    // A `skipped` item publishes no profile status (report/route.ts:274), so
+    // the seeded `processing` row is untouched and the recorded refusal keeps
+    // describing the selfie (§10.3.3).
+    expect((await profileRow()).status).toBe("processing");
+    expect(await emittedRejections()).toHaveLength(0);
+  });
+
+  it("answers the accepted block beside the kept reason on the wire after a queued retry", async () => {
+    const fixture = await confirmedThenRequeued("op175-f5-queued-accepted-wire");
+
+    // Act
+    await reportSelfie({
+      id: fixture.selfieId,
+      outcome: "failed",
+      quality: { faceCount: 1, accepted: true },
+      error: { code: "download_failed", message: "object storage answered 503", retryable: true },
+      matchesCreated: 0,
+    });
+
+    // Assert: §6.4 reads the row verbatim (me/route.ts:281-284), so the pair
+    // the row stores is the pair the browser is told.
+    const me = await pollParticipation(fixture.world.event.slug, {
+      cookie: fixture.world.cookie,
+      ip: fixture.world.ip,
+    });
+    const selfie = me.selfie as { quality?: Record<string, unknown> } | null;
+    expect(selfie?.quality).toEqual({ accepted: true, rejectionReason: "multiple_faces" });
+    // The kept reason is still resolved into the attendee's copy
+    // (status-detail.ts:107).
+    expect(me.status).toBe("failed");
+    const detail = me.statusDetail as { code?: string } | null;
+    expect(detail?.code).toBe("multiple_faces");
   });
 });
