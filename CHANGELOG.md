@@ -1,3 +1,9 @@
+## [1.106.1](https://github.com/yahodu/openpic-webapp/compare/v1.106.0...v1.106.1) (2026-12-07)
+
+### Bug Fixes
+
+- **internal:** OP-175 clear the stale selfie rejection reason on a successful reprocess ([#1089](https://github.com/yahodu/openpic-webapp/issues/1089)) ([00161ef](https://github.com/yahodu/openpic-webapp/commit/00161ef45978d0b6014a7abdf4fc603c6bc1f926))
+
 ## [1.106.0](https://github.com/yahodu/openpic-webapp/compare/v1.105.0...v1.106.0) (2026-12-06)
 
 ### Features
