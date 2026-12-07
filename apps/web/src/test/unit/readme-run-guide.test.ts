@@ -867,20 +867,53 @@ function scopeTokensOf(scope: string): string[] {
   return path === leaf ? [path] : [path, leaf];
 }
 
+/** One clause of a coverage paragraph, with the paragraph it belongs to. */
+interface CoverageClause {
+  /** Index into the document's coverage paragraphs. */
+  readonly paragraph: number;
+  /** The clause's trimmed text. */
+  readonly text: string;
+}
+
 /**
- * The phrases the guide may use to name the global coverage scope.
+ * The paragraphs of the guide that state the coverage contract.
  *
- * `vitest.config.ts` states its top-level floors without a path; this README
- * words that scope as "the whole of the included code". A rewrite may name it
- * differently, so the plausible spellings are accepted together.
+ * The word `coverage` is the only marker of a coverage paragraph, so the scan
+ * covers the Testing section's paragraph and not the document: a floor restated
+ * anywhere else cannot satisfy a scope here.
+ *
+ * @param markdown - A README-shaped document.
+ * @returns Each paragraph carrying the word `coverage`, in document order.
  */
-const GLOBAL_SCOPE_TOKENS: readonly string[] = [
-  "whole of the included code",
-  "included code",
-  "whole codebase",
-  "globally",
-  "global",
-];
+function coverageParagraphsOf(markdown: string): string[] {
+  return withoutFencedCodeBlocks(markdown)
+    .split(/\n{2,}/u)
+    .filter((paragraph) => /coverage/iu.test(paragraph));
+}
+
+/**
+ * Split the guide's coverage paragraphs into the clauses a reader pairs a scope
+ * with a floor in.
+ *
+ * A sentence boundary, a comma, a semicolon or a coordinating conjunction ends
+ * a clause, so a floor stated in one clause cannot satisfy a scope named in a
+ * sibling clause. A conjunction that names two scopes after a single floor
+ * (`90%` for `server/domain` and `server/services`) still binds both scopes:
+ * the second clause carries no floor of its own and inherits the one it is
+ * coordinated with, which stays inside its own paragraph. Fenced examples are
+ * dropped first, so a sample snippet cannot supply a floor.
+ *
+ * @param markdown - A README-shaped document.
+ * @returns The trimmed clauses, in reading order, tagged with their paragraph.
+ */
+function coverageClausesOf(markdown: string): CoverageClause[] {
+  return coverageParagraphsOf(markdown).flatMap((paragraph, index) =>
+    paragraph
+      .split(/(?<=[.;:,!?])\s+|\s+(?:and|but|while|whereas)\s+/u)
+      .map((text) => ({ paragraph: index, text: text.trim() }))
+      .filter((clause) => clause.text !== "")
+  );
+}
 
 /**
  * Every percentage one clause states, as a number.
@@ -902,27 +935,6 @@ function statedPercentagesOf(text: string): number[] {
   }
 
   return percentages;
-}
-
-/**
- * Split the guide's prose into the clauses a reader pairs a scope with a floor
- * in.
- *
- * A sentence boundary, a comma, a semicolon or a coordinating conjunction ends
- * a clause, so a floor stated in one clause cannot satisfy a scope named in a
- * sibling clause. A conjunction that names two scopes after a single floor
- * (`90%` for `server/domain` and `server/services`) still binds both scopes:
- * the second clause carries no floor of its own and inherits the one it is
- * coordinated with. Fenced examples are dropped first, so a sample snippet
- * cannot supply a floor.
- *
- * @param markdown - Contents of `README.md`.
- * @returns The trimmed clauses, in reading order.
- */
-function coverageClausesOf(markdown: string): string[] {
-  return withoutFencedCodeBlocks(markdown)
-    .split(/(?<=[.;:,!?])\s+|\s+(?:and|but|while|whereas)\s+/u)
-    .map((clause) => clause.trim());
 }
 
 describe("README variable-reference values", () => {
@@ -983,33 +995,234 @@ describe("README workflow census", () => {
   });
 });
 
-describe("README coverage thresholds", () => {
-  it("states the coverage floors vitest.config.ts enforces", () => {
-    const paragraphs = withoutFencedCodeBlocks(README).split(/\n{2,}/u);
-    const coverageParagraphs = paragraphs.filter((paragraph) => /coverage/iu.test(paragraph));
+/** The thresholds `vitest.config.ts` enforces: the global floor and each path's. */
+const THRESHOLDS = coverageThresholdsOf();
 
-    const unstated: string[] = [];
+/**
+ * The top-level threshold, the one no path refines.
+ *
+ * @param thresholds - Every threshold the configuration declares.
+ * @returns The `global` entry.
+ */
+function globalThresholdOf(thresholds: readonly CoverageThreshold[]): CoverageThreshold {
+  const global = thresholds.find((threshold) => threshold.scope === "global");
+  if (global === undefined) {
+    throw new Error(`${VITEST_CONFIG}'s coverage.thresholds block declares no global floor`);
+  }
 
-    for (const threshold of coverageThresholdsOf()) {
-      const stating =
-        threshold.scope === "global"
-          ? coverageParagraphs
-          : paragraphs.filter((paragraph) =>
-              scopeTokensOf(threshold.scope).some((token) => paragraph.includes(token))
-            );
+  return global;
+}
 
-      const metricsByFloor = new Map<number, string[]>();
-      for (const [metric, floor] of Object.entries(threshold.metrics)) {
-        metricsByFloor.set(floor, [...(metricsByFloor.get(floor) ?? []), metric]);
-      }
+/** The floors that apply when no path refines them. */
+const GLOBAL_THRESHOLD = globalThresholdOf(THRESHOLDS);
 
-      for (const [floor, metricNames] of metricsByFloor) {
-        const stated = `${String(floor)}%`;
-        if (!stating.some((paragraph) => paragraph.includes(stated))) {
-          unstated.push(`${threshold.scope} (${metricNames.join(", ")}) sets ${stated}`);
-        }
+/** The thresholds that refine the global floors for one path. */
+const PER_PATH_THRESHOLDS = THRESHOLDS.filter((threshold) => threshold.scope !== "global");
+
+/**
+ * The one floor a threshold requires of every metric.
+ *
+ * The probes below state a single number per scope, so a configuration whose
+ * metrics disagree reds this helper instead of quietly pinning one floor while
+ * the others drift.
+ *
+ * @param threshold - One threshold.
+ * @returns The percentage it requires.
+ */
+function metricFloorOf(threshold: CoverageThreshold): number {
+  const floors = new Set(Object.values(threshold.metrics));
+  const [floor] = [...floors];
+
+  if (floors.size !== 1 || floor === undefined) {
+    throw new Error(
+      `${VITEST_CONFIG}'s ${threshold.scope} scope requires a different floor per metric: ${[...floors].join(", ")}`
+    );
+  }
+
+  return floor;
+}
+
+/** The global floor, as the guide states it. */
+const GLOBAL_FLOOR = metricFloorOf(GLOBAL_THRESHOLD);
+
+/**
+ * The shortest name the guide may use for one threshold scope.
+ *
+ * @param scope - One `coverage.thresholds` key.
+ * @returns Its last two segments, e.g. `server/domain`.
+ */
+function scopeLeafOf(scope: string): string {
+  return scopeTokensOf(scope).at(-1) ?? scope;
+}
+
+/**
+ * One coverage sentence in the guide's own shape: a global floor with the given
+ * phrase, then one floor per per-path scope, each named by its leaf token.
+ *
+ * The floors are read from `vitest.config.ts` rather than transcribed, so a
+ * changed floor moves the probes with it.
+ *
+ * @param globalPhrase - The scope wording that follows the global floor.
+ * @param globalFloor - The global floor as the prose spells it, e.g. `80.0`.
+ * @param renderScopeFloor - How one per-path floor is spelled.
+ * @returns A paragraph of the shape the README's Testing section uses.
+ */
+function coverageParagraphOf(
+  globalPhrase: string,
+  globalFloor: string,
+  renderScopeFloor: (floor: number) => string
+): string {
+  const perPath = PER_PATH_THRESHOLDS.map(
+    (threshold) =>
+      `${renderScopeFloor(metricFloorOf(threshold))}% for \`${scopeLeafOf(threshold.scope)}\``
+  ).join(" and ");
+
+  return `Coverage gates are ${globalFloor}% ${globalPhrase} and ${perPath}.`;
+}
+
+/** One coverage floor the guide fails to state, or to bind to its own scope. */
+interface CoverageFinding {
+  /** The `coverage.thresholds` key, or `global`. */
+  readonly scope: string;
+  /** The metric names that share the floor. */
+  readonly metrics: readonly string[];
+  /** The floor that is missing or unbound. */
+  readonly floor: number;
+}
+
+/**
+ * Group a threshold's metrics by the floor they share.
+ *
+ * @param threshold - One threshold.
+ * @returns Floor → metric names, in the configuration's order.
+ */
+function metricsByFloorOf(threshold: CoverageThreshold): (readonly [number, readonly string[]])[] {
+  const byFloor = new Map<number, string[]>();
+
+  for (const [metric, floor] of Object.entries(threshold.metrics)) {
+    byFloor.set(floor, [...(byFloor.get(floor) ?? []), metric]);
+  }
+
+  return [...byFloor.entries()];
+}
+
+/**
+ * Project findings onto the `scope=floor` pairs a probe compares.
+ *
+ * @param findings - Findings from either census below.
+ * @returns One `scope=floor` string per finding, in reading order.
+ */
+function scopeFloorsOf(findings: readonly CoverageFinding[]): string[] {
+  return findings.map(({ scope, floor }) => `${scope}=${String(floor)}`);
+}
+
+/**
+ * Render findings as the messages the assertions print.
+ *
+ * @param findings - Findings from either census below.
+ * @returns One human-readable line per finding.
+ */
+function describeFindings(findings: readonly CoverageFinding[]): string[] {
+  return findings.map(
+    ({ scope, metrics, floor }) =>
+      `${scope} (${metrics.join(", ")}) sets ${String(floor)}% without stating it`
+  );
+}
+
+/**
+ * Every coverage floor the guide never states.
+ *
+ * A floor counts as stated when the paragraph that owns the scope carries it as
+ * a number, so a legitimate respelling of the same floor (`80.0%`) passes while
+ * a different number does not.
+ *
+ * @param markdown - A README-shaped document.
+ * @param thresholds - The floors a guide must state.
+ * @returns The floors no paragraph states.
+ */
+function unstatedCoverageFloorsIn(
+  markdown: string,
+  thresholds: readonly CoverageThreshold[]
+): CoverageFinding[] {
+  const paragraphs = withoutFencedCodeBlocks(markdown).split(/\n{2,}/u);
+  const coverageParagraphs = paragraphs.filter((paragraph) => /coverage/iu.test(paragraph));
+  const findings: CoverageFinding[] = [];
+
+  for (const threshold of thresholds) {
+    const stating =
+      threshold.scope === "global"
+        ? coverageParagraphs
+        : paragraphs.filter((paragraph) =>
+            scopeTokensOf(threshold.scope).some((token) => paragraph.includes(token))
+          );
+
+    for (const [floor, metrics] of metricsByFloorOf(threshold)) {
+      if (!stating.some((paragraph) => statedPercentagesOf(paragraph).includes(floor))) {
+        findings.push({ scope: threshold.scope, metrics, floor });
       }
     }
+  }
+
+  return findings;
+}
+
+/**
+ * Every coverage floor the guide states without binding it to its own scope.
+ *
+ * The global scope has no path to look for, so it is the scope of every clause
+ * in a coverage paragraph that names no threshold path: a floor-carrying,
+ * path-free clause binds it however the prose words the scope. `vitest.config.ts`
+ * states its top-level floors the same way — without a path — so a rewrite may
+ * call that scope whatever it likes.
+ *
+ * @param markdown - A README-shaped document.
+ * @param thresholds - The floors a guide must bind.
+ * @returns The scope/floor pairs no clause carries.
+ */
+function unboundCoverageFloorsIn(
+  markdown: string,
+  thresholds: readonly CoverageThreshold[]
+): CoverageFinding[] {
+  const clauses = coverageClausesOf(markdown);
+  const pathTokens = thresholds
+    .filter((threshold) => threshold.scope !== "global")
+    .flatMap((threshold) => scopeTokensOf(threshold.scope));
+  const findings: CoverageFinding[] = [];
+
+  for (const threshold of thresholds) {
+    const naming = clauses.flatMap((clause, index) => {
+      const names =
+        threshold.scope === "global"
+          ? !pathTokens.some((token) => clause.text.includes(token))
+          : scopeTokensOf(threshold.scope).some((token) => clause.text.includes(token));
+      return names ? [index] : [];
+    });
+
+    for (const [floor, metrics] of metricsByFloorOf(threshold)) {
+      const bound = naming.some((index) => {
+        const clause = clauses.at(index);
+        const own = statedPercentagesOf(clause?.text ?? "");
+        const previous = clauses.at(index - 1);
+        const inherited =
+          clause !== undefined && previous?.paragraph === clause.paragraph
+            ? statedPercentagesOf(previous.text)
+            : [];
+        const stated = own.length > 0 ? own : inherited;
+        return stated.includes(floor);
+      });
+
+      if (!bound) {
+        findings.push({ scope: threshold.scope, metrics, floor });
+      }
+    }
+  }
+
+  return findings;
+}
+
+describe("README coverage thresholds", () => {
+  it("states the coverage floors vitest.config.ts enforces", () => {
+    const unstated = describeFindings(unstatedCoverageFloorsIn(README, THRESHOLDS));
 
     expect(
       unstated,
@@ -1018,42 +1231,82 @@ describe("README coverage thresholds", () => {
   });
 
   it("binds each coverage floor to a clause that names its own scope", () => {
-    const clauses = coverageClausesOf(README);
-    const unbound: string[] = [];
-
-    for (const threshold of coverageThresholdsOf()) {
-      const tokens =
-        threshold.scope === "global" ? GLOBAL_SCOPE_TOKENS : scopeTokensOf(threshold.scope);
-      const metricNames = Object.keys(threshold.metrics).join(", ");
-      const naming = clauses.flatMap((clause, index) =>
-        tokens.some((token) => clause.includes(token)) ? [index] : []
-      );
-
-      if (naming.length === 0) {
-        unbound.push(
-          `${threshold.scope} (${metricNames}) is stated by no clause naming ${tokens.join(" / ")}`
-        );
-        continue;
-      }
-
-      for (const floor of new Set(Object.values(threshold.metrics))) {
-        const bound = naming.some((index) => {
-          const own = statedPercentagesOf(clauses.at(index) ?? "");
-          const stated = own.length > 0 ? own : statedPercentagesOf(clauses.at(index - 1) ?? "");
-          return stated.includes(floor);
-        });
-
-        if (!bound) {
-          unbound.push(
-            `${threshold.scope} (${metricNames}) sets ${String(floor)}%: no clause naming ${tokens.join(" / ")} states that floor`
-          );
-        }
-      }
-    }
+    const unbound = describeFindings(unboundCoverageFloorsIn(README, THRESHOLDS));
 
     expect(
       unbound,
       `README.md states these coverage floors without binding them to their scope: ${unbound.join("; ")}`
     ).toEqual([]);
+  });
+
+  it("accepts a path-free clause that states the global floor", () => {
+    const reworded = coverageParagraphOf(
+      "for every file outside those directories",
+      String(GLOBAL_FLOOR),
+      String
+    );
+
+    expect(scopeFloorsOf(unboundCoverageFloorsIn(reworded, THRESHOLDS))).toEqual([]);
+  });
+
+  it("does not let a clause outside the coverage paragraph bind a floor", () => {
+    const lying = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR + 1),
+      String
+    );
+    const decoy = `Elsewhere the guide restates the contract: ${PER_PATH_THRESHOLDS.map(
+      (threshold) =>
+        `the \`${scopeLeafOf(threshold.scope)}\` gate is ${String(metricFloorOf(threshold))}%`
+    ).join(" and ")}, while the whole of the included code is held to ${String(GLOBAL_FLOOR)}%.`;
+
+    expect(scopeFloorsOf(unboundCoverageFloorsIn(`${lying}\n\n${decoy}`, THRESHOLDS))).toEqual([
+      `global=${String(GLOBAL_FLOOR)}`,
+    ]);
+  });
+
+  it("does not bind a floor that only a path-naming clause states to the global scope", () => {
+    const perDirectory = `Coverage gates are set per directory: ${PER_PATH_THRESHOLDS.map(
+      (threshold) => `${String(metricFloorOf(threshold))}% for \`${scopeLeafOf(threshold.scope)}\``
+    ).join(" and ")}.`;
+
+    expect(scopeFloorsOf(unboundCoverageFloorsIn(perDirectory, THRESHOLDS))).toEqual([
+      `global=${String(GLOBAL_FLOOR)}`,
+    ]);
+  });
+
+  it("does not accept a path-free clause that states a different global floor", () => {
+    const wrong = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR + 1),
+      String
+    );
+
+    expect(scopeFloorsOf(unboundCoverageFloorsIn(wrong, THRESHOLDS))).toEqual([
+      `global=${String(GLOBAL_FLOOR)}`,
+    ]);
+  });
+
+  it("accepts a decimal spelling of a floor it enforces", () => {
+    const decimal = (floor: number): string => `${String(floor)}.0`;
+    const paragraph = coverageParagraphOf(
+      "for the whole of the included code",
+      decimal(GLOBAL_FLOOR),
+      decimal
+    );
+
+    expect(describeFindings(unstatedCoverageFloorsIn(paragraph, THRESHOLDS))).toEqual([]);
+  });
+
+  it("reds a stated floor that differs from the enforced one", () => {
+    const paragraph = coverageParagraphOf(
+      "for the whole of the included code",
+      String(GLOBAL_FLOOR + 1),
+      String
+    );
+
+    expect(scopeFloorsOf(unstatedCoverageFloorsIn(paragraph, THRESHOLDS))).toEqual([
+      `global=${String(GLOBAL_FLOOR)}`,
+    ]);
   });
 });
