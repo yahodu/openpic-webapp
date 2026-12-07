@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import {
   buildDispatchFilter,
+  dispatchCountTotal,
   dispatchSummaryRates,
   type DispatchCounts,
 } from "@/server/admin/dispatch-forensics";
@@ -34,6 +35,7 @@ const countsSchema = z.object({
   failed: z.number(),
   skipped: z.number(),
   bounced: z.number(),
+  deferred: z.number(),
 });
 
 /** The four rates shape. */
@@ -62,7 +64,7 @@ type CountsRow = { -readonly [K in keyof DispatchCounts]: number };
 
 /** A zeroed counts row. */
 function zeroCounts(): CountsRow {
-  return { queued: 0, sent: 0, delivered: 0, failed: 0, skipped: 0, bounced: 0 };
+  return { queued: 0, sent: 0, delivered: 0, failed: 0, skipped: 0, bounced: 0, deferred: 0 };
 }
 
 /** Add one status count into a counts row; an unknown status is ignored. */
@@ -85,6 +87,9 @@ function addStatus(counts: CountsRow, status: string, count: number): void {
       break;
     case "bounced":
       counts.bounced += count;
+      break;
+    case "deferred":
+      counts.deferred += count;
       break;
     default:
       break;
@@ -143,13 +148,7 @@ export const GET = defineRoute({
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([key, bucket]) => ({
         key,
-        total:
-          bucket.queued +
-          bucket.sent +
-          bucket.delivered +
-          bucket.failed +
-          bucket.skipped +
-          bucket.bounced,
+        total: dispatchCountTotal(bucket),
         counts: bucket,
         rates: dispatchSummaryRates(bucket),
       }));
