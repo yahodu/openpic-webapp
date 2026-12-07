@@ -215,3 +215,24 @@ consumed `1024`, so `1015` was unusable and `1024` was in flight. At this base
 no ref carries an `ADR-1025` file, no open PR adds one, and no live card body
 carries `Consumes: 1025` — measured, and the record is minted here. The four
 pool-mirror cells advance `1025` → `1026`.
+
+## Review round 1 — landing review
+
+**Verdict: APPROVED WITH FINDINGS.** Reviewed cold at `be79c346` (PR #1100, squash `2b801378`). `git rev-parse be79c346^{tree} 2b801378^{tree}` prints one tree OID (`e72e3b34`), `git diff be79c346 2b801378` is empty for the whole tree and per path, and `git merge-base --is-ancestor 2b801378 origin/main` is true. Gate G1–G7 printed PASS on `be79c346`: G1 read `mergeable=MERGEABLE` with `BLOCKED` naming only the ruleset's one-review requirement (the sole `gh` identity is the author), so the merge ran `--squash --admin`; G2/G3 read every gate `SUCCESS`; G7's pool sweep for `1025` found only this lane's own blobs, commits and worktree. Nothing in §D1–§D3 or the F4 residue recorded under §Decision is retracted, and the findings below are additive coverage and observability items, not behaviour defects.
+
+**Measured at `be79c346` (re-run for this section, not transcribed):**
+
+- Focused `2 specs | 46 passed (46)`.
+- Whole `unit` `247 files | 4496 passed | 3 skipped (4499)`; whole `integration` `207 files | 2276 passed (2276)`.
+- `tsc` and `eslint` exit `0`; `prettier --check` clean on every touched file.
+- `docs/openapi.json` is byte-identical at `be79c346` and `2b801378` (md5 `bc352038962dff4348a7aca19adae966`, zero `queuedAt`), and its drift gate is green.
+
+**Findings, each routed at review time:**
+
+- **F-1 (Low, coverage) — the "same transaction" claim is pinned in one direction only.** Dropping `{ session }` from the resend `insertOne` leaves the resend spec green (`15 passed (15)` at `be79c346`); the reverse arm — the audit write aborts → `500` and one untouched row survives — passes today. Routed to `t_46976f7f`.
+- **F-2 (Low, coverage) — the summary window's lower bound is unpinned.** `$gte` → `$gt` leaves `31 passed (31)`, while `$lte` → `$lt` reds `I8: derives from as to − 7 days when only to is supplied` (`1 failed | 30 passed (31)`), so only the upper bound is pinned. Routed to `t_46976f7f`.
+- **F-3 (Low, coverage) — a non-`TransportError` rejection is unpinned.** No case asserts the `render_error` arm of `classifyRedeliveryError` (a plain `Error` answering `200` with `lastError: { retryable: false, code: "render_error" }`). Routed to `t_46976f7f`.
+- **F-4 (Low, record accuracy) — an `I9` arm's title states the opposite of its assertions and of D3.** The case at `admin-notification-dispatches.test.ts:994` reads "…and its cursor is followable" while it asserts the cursor is terminal. Routed to `t_46976f7f`.
+- **F-5 (Low, observability) — a rejected resend emits no log line.** The pre-change rejection escaped the mutation and `errorResponse` logged `http.error` at `error`, and `fan-out.ts` emits `notification.dispatch_failed`; after D1 the endpoint's only error-level line was gone. Routed to `t_c40816de` (RED pin) and `t_3ba3fb3b` (GREEN).
+
+**Post-review status, bounded to the commits measured here.** §D1–§D3 and the F4 residue stand as written, and the shipped behaviour is what this record describes. Both routed follow-ups have landed: `t_46976f7f` as PR #1101 (squash `580b58d2`) and `t_3ba3fb3b`, with its RED pin `t_c40816de`, as PR #1103 (squash `a247ea44`). The focused pair reads `50 passed (50)` at `cddcfd89`, this section's base, against `46 passed (46)` at `be79c346`.
