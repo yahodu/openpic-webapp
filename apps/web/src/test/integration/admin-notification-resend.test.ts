@@ -33,6 +33,7 @@ vi.mock("@/server/services/notification-transport", async (importOriginal) => {
 import { POST as resendDispatch } from "@/app/api/v1/admin/notifications:resend/route";
 import { TransportError } from "@/server/adapters/transport-error";
 import { COLLECTIONS } from "@/server/db/collections";
+import { createLogger, getLogger, memoryTransport, setLogger, type Logger } from "@/server/logging";
 import { contactHashOf } from "@/server/notifications/contact-hash";
 import type { OutboundMessage } from "@/server/notifications/message-transport";
 import { SEED_NOTIFICATION_TYPES } from "@/server/notifications/notification-types.values";
@@ -145,6 +146,12 @@ let app: TestApp;
 let admin: AdminCaller;
 let recipient: SignedInUser;
 
+/**
+ * The process logger a log-asserting case replaced with its sink, held here so
+ * `afterEach` can put it back even when the case fails mid-assertion.
+ */
+let previousLogger: Logger | null = null;
+
 beforeAll(async () => {
   app = await startTestApp({ prefix: "op147-resend" });
   admin = await signInPlatformAdmin(app, "op147-resend-admin");
@@ -158,10 +165,15 @@ afterAll(async () => {
 // A case that freezes `Date` (the two 20/hour bursts) restores the real clock
 // even when it fails, so a later case never runs at an anchored instant. The
 // transport double is disarmed for the same reason: no case inherits another's
-// rejected send.
+// rejected send. The process logger a log-asserting case installed is put back
+// the same way, so no later arm writes into a sink that case owns.
 afterEach(() => {
   vi.useRealTimers();
   transportFailure.error = null;
+  if (previousLogger !== null) {
+    setLogger(previousLogger);
+    previousLogger = null;
+  }
 });
 
 beforeEach(async () => {
@@ -743,6 +755,97 @@ describe("POST /admin/notifications:resend — a rejected transport send (§9.5,
     // A permanent refusal stays a permanent refusal: the row the retry cron
     // skips is the row the classifier described, `status` included.
     expect(created?.lastError).toEqual({ retryable: false, code: "http", status: 422 });
+  });
+
+  /**
+   * The log half of the failed-attempt contract (finding F-5 of the OP-147
+   * landing review).
+   *
+   * A rejected send now answers `200` and writes its `failed` row, so the
+   * rejection no longer reaches `errorResponse` — and the error-level line that
+   * used to record it (`apps/web/src/server/http/respond.ts`,
+   * `event: "http.error"`) is gone with it. Without a line here a provider
+   * outage on this endpoint is invisible to error-level alerting and only the
+   * ledger row knows. The shipped fan-out writes the same ledger fact to the log
+   * (`apps/web/src/server/notifications/fan-out.ts`, `getLogger().error(
+   * "notification.dispatch_failed", { event, typeKey, channel, code,
+   * contactHashPrefix })`), and §5.1 keeps an upstream contract break at
+   * `error`; this route follows that convention.
+   *
+   * The sink is installed on the **process** logger via `setLogger`, which is
+   * what `getLogger()` *and* a `requestLogger(...)` child both derive from, so
+   * the case does not care which of the two the route uses. It runs at `trace`:
+   * a line emitted at the wrong level then reds as a level mismatch instead of
+   * leaving the sink silently empty.
+   */
+  it("F5: logs one notification.dispatch_failed line for a rejected send and none for a delivered one", async () => {
+    const loggingAdmin = await frozenAdmin("op147-resend-log-line");
+    const original = await seedDeliverable();
+    const sink = memoryTransport();
+    previousLogger = getLogger();
+    setLogger(createLogger({ level: "trace", transports: [sink] }));
+    transportFailure.error = new TransportError("Transport request timed out.", {
+      retryable: true,
+      code: "timeout",
+    });
+
+    const rejected = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      loggingAdmin.cookie
+    );
+    const rejectedBody = (await rejected.json()) as ResendBody;
+
+    expect(rejected.status).toBe(200);
+    expect(rejectedBody.status).toBe("failed");
+    // The attempted row is still the ledger's record of the rejection; the log
+    // line is the alerting channel beside it, never a replacement.
+    expect((await storedDispatch(new ObjectId(rejectedBody.dispatchId)))?.status).toBe("failed");
+
+    // Exactly one, and named: two lines for one attempt would page twice.
+    const failureLines = sink.entries.filter(
+      (entry) => entry.event === "notification.dispatch_failed"
+    );
+    expect(failureLines.map((entry) => entry.event)).toEqual(["notification.dispatch_failed"]);
+    expect(failureLines).toHaveLength(1);
+    // The sink runs at `trace`, so a line emitted at the wrong level is a level
+    // mismatch here rather than an empty sink above.
+    expect(failureLines.map((entry) => entry.level)).toEqual(["error"]);
+
+    expect(failureLines[0]).toMatchObject({
+      event: "notification.dispatch_failed",
+      typeKey: RESENDABLE_TYPE,
+      channel: "email",
+      code: "timeout",
+      // Six characters, the rule §9.5 publishes for `contactHashPrefix`: enough
+      // to correlate, not enough to harvest the address.
+      contactHashPrefix: recipientDigest().slice(0, 6),
+    });
+
+    // A correlation handle, not a copy of the message: no address, no rendered
+    // copy, no full digest, no provider text (§0.15, ADR-1011 §D8).
+    const written = JSON.stringify(failureLines);
+    expect(written).not.toContain(recipient.identity.email);
+    expect(written).not.toContain("Welcome to OpenPic");
+    expect(written).not.toContain("Your account is ready.");
+    expect(written).not.toContain(recipientDigest());
+    expect(written).not.toContain("Transport request timed out.");
+
+    // The control half: the same sink, a send that succeeds. The half above
+    // proved the sink is connected, so an empty result here cannot be vacuous.
+    sink.clear();
+    transportFailure.error = null;
+
+    const delivered = await resend(
+      { dispatchId: original.toHexString(), reason: "customer did not receive it" },
+      loggingAdmin.cookie
+    );
+    const deliveredBody = (await delivered.json()) as ResendBody;
+
+    expect(delivered.status).toBe(200);
+    expect(deliveredBody.status).toBe("sent");
+    expect(sink.entries.filter((entry) => entry.event === "notification.dispatch_failed")).toEqual(
+      []
+    );
   });
 
   it("I5: charges the cap for a failed attempt, so the 21st rejected send answers 429", async () => {
