@@ -25,7 +25,11 @@ export const DISPATCH_FILTER_FIELDS: readonly string[] = [
   "queuedAt",
 ];
 
-/** The six §9.5 dispatch statuses. `deferred` is a separate follow-up (ADR-1011). */
+/**
+ * The seven §9.5 dispatch statuses. `deferred` is the ledger-local scheduling
+ * state the quiet-hours path writes, so the admin filter must answer it
+ * (ADR-1012).
+ */
 export const DISPATCH_STATUSES = [
   "queued",
   "sent",
@@ -33,6 +37,7 @@ export const DISPATCH_STATUSES = [
   "failed",
   "skipped",
   "bounced",
+  "deferred",
 ] as const;
 
 /** A §9.5 dispatch status. */
@@ -57,6 +62,7 @@ export interface DispatchCounts {
   readonly failed: number;
   readonly skipped: number;
   readonly bounced: number;
+  readonly deferred: number;
 }
 
 /** The contract's four rates, named as §9.5 names them. */
@@ -73,22 +79,29 @@ function rate(count: number, total: number): number {
 }
 
 /**
+ * The row count behind a set of counts: every status summed.
+ *
+ * The sum is over the counts object rather than a list of keys, so a status
+ * added to {@link DispatchCounts} joins the total instead of being dropped.
+ *
+ * @param counts - A window's or a bucket's per-status counts.
+ * @returns The number of rows those counts describe.
+ */
+export function dispatchCountTotal(counts: Readonly<DispatchCounts>): number {
+  return Object.values(counts).reduce((sum, count) => sum + count, 0);
+}
+
+/**
  * Turn one bucket's counts into §9.5's sent/delivered/bounce/skip rates.
  *
- * The denominator is every row in the bucket — queued and failed included — so
- * a rate is a share of every attempt, never a share of sends.
+ * The denominator is every row in the bucket — queued, failed and deferred
+ * included — so a rate is a share of every attempt, never a share of sends.
  *
  * @param counts - The bucket's per-status counts.
  * @returns The four rates, rounded half-up to four decimals.
  */
 export function dispatchSummaryRates(counts: Readonly<DispatchCounts>): DispatchRates {
-  const total =
-    counts.queued +
-    counts.sent +
-    counts.delivered +
-    counts.failed +
-    counts.skipped +
-    counts.bounced;
+  const total = dispatchCountTotal(counts);
   return {
     sent: rate(counts.sent, total),
     delivered: rate(counts.delivered, total),

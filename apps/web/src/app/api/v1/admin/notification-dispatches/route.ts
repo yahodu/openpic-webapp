@@ -30,6 +30,7 @@ const dispatchRowSchema = z.object({
   channel: z.string(),
   status: z.string(),
   skipReason: z.string().nullable(),
+  until: z.string().nullable(),
   contactHashPrefix: z.string().nullable(),
   templateVersion: z.number().nullable(),
   dedupeKey: z.string().nullable(),
@@ -64,6 +65,7 @@ const DISPATCH_PROJECTION = {
   channel: 1,
   status: 1,
   skipReason: 1,
+  until: 1,
   contactHash: 1,
   templateVersion: 1,
   dedupeKey: 1,
@@ -153,6 +155,7 @@ export const GET = defineRoute({
           channel: typeof row.channel === "string" ? row.channel : "",
           status: typeof row.status === "string" ? row.status : "",
           skipReason: typeof row.skipReason === "string" ? row.skipReason : null,
+          until: isoOrNull(row.until),
           contactHashPrefix: contactHashPrefix(
             typeof row.contactHash === "string" ? row.contactHash : null
           ),

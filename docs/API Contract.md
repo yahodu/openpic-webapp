@@ -3038,9 +3038,32 @@ Auth `admin`
       "channel": "sms",
       "status": "skipped",
       "skipReason": "no_verified_contact",
+      "until": null,
       "contactHashPrefix": "a3f9e1",
       "templateVersion": 4,
       "dedupeKey": "collab.invite.sent:6703bb",
+      "providerRef": null,
+      "attempts": 0,
+      "lastError": null,
+      "queuedAt": "...",
+      "sentAt": null,
+      "deliveredAt": null,
+      "failedAt": null,
+      "notificationId": null,
+      "eventId": "6702ff..."
+    },
+    {
+      "id": "670ccc...",
+      "userId": "...",
+      "typeKey": "collab.invite.sent",
+      "channelGroup": "mobile",
+      "channel": "sms",
+      "status": "deferred",
+      "skipReason": null,
+      "until": "2026-12-01T09:00:00.000Z",
+      "contactHashPrefix": "a3f9e1",
+      "templateVersion": 4,
+      "dedupeKey": "collab.invite.sent:6703cc",
       "providerRef": null,
       "attempts": 0,
       "lastError": null,
@@ -3056,8 +3079,9 @@ Auth `admin`
 }
 ```
 
-- `status` ∈ `queued` | `sent` | `delivered` | `failed` | `skipped` | `bounced` — **normalised by the adapter**, never a vendor string.
-- `skipReason` ∈ `user_opt_out` | `no_verified_contact` | `suppressed` | `throttled` | `deduped` | `type_disabled` | `quiet_hours_deferred`.
+- `status` ∈ `queued` | `sent` | `delivered` | `failed` | `skipped` | `bounced` | `deferred` — the six provider values are **normalised by the adapter**, never a vendor string; `deferred` is a **ledger-local scheduling state** the quiet-hours deferral path writes (ADR-0120, ADR-0124) with `until` set and `skipReason: null`, and the release sweep re-attempts as `sent` or `failed` at `until`.
+- `until` is an ISO-8601 instant or `null`: non-null **only** on a `deferred` row, and it is the instant the release sweep may re-send that row.
+- `skipReason` ∈ `user_opt_out` | `no_verified_contact` | `suppressed` | `throttled` | `deduped` | `type_disabled` | `quiet_hours_deferred`. `quiet_hours_deferred` is retained for compatibility, but a deferred row stores `skipReason: null` — `status=deferred` is the query that reaches those rows.
 - `channelGroup` + `channel` together prove WhatsApp-vs-SMS fallback behaviour after phase 2.
 - `contactHashPrefix` is the first 6 chars of `contactHash` — enough to correlate "did we ever reach this address?", not enough to make the log a harvestable contact list.
 - `retainBody: false` types (OTP) have **no body stored here, ever**. The endpoint must not invent one.
@@ -3065,6 +3089,8 @@ Auth `admin`
 ### `GET /admin/notification-dispatches/summary?from=&to=&groupBy=typeKey|channel|skipReason`
 
 Deliverability analytics from index `{typeKey:1, channel:1, queuedAt:-1}`: sent/delivered/bounce/skip rates.
+
+`counts` carries one key per status of the list above — `queued`, `sent`, `delivered`, `failed`, `skipped`, `bounced`, `deferred` — while `rates` stays `{sent, delivered, bounce, skip}`. A `deferred` row is an attempt not yet made, so it sits in the **denominator** like `queued` and `failed` and is never a send.
 
 ### `GET /admin/notification-suppressions?channel=&reason=&cursor=` · `DELETE /admin/notification-suppressions/{id}`
 

@@ -23,11 +23,16 @@ import { dispatchSummaryRates, type DispatchCounts } from "@/server/admin/dispat
  * `@/server/admin/dispatch-forensics` exports:
  *
  * ```ts
- * type DispatchStatus = "queued" | "sent" | "delivered" | "failed" | "skipped" | "bounced";
- * interface DispatchCounts { queued; sent; delivered; failed; skipped; bounced: number }
+ * type DispatchStatus =
+ *   | "queued" | "sent" | "delivered" | "failed" | "skipped" | "bounced" | "deferred";
+ * interface DispatchCounts { queued; sent; delivered; failed; skipped; bounced; deferred: number }
  * interface DispatchRates { sent; delivered; bounce; skip: number }
  * function dispatchSummaryRates(counts: Readonly<DispatchCounts>): DispatchRates;
  * ```
+ *
+ * `deferred` is the seventh count (ADR-1012): the ledger writes it on the
+ * quiet-hours path with an `until`, and it is an attempt **not yet made**, so it
+ * belongs in the denominator and never in a numerator.
  *
  * `bounce` is named for the rate and reads the `bounced` count, while `skip`
  * reads the `skipped` count — the two labels the contract itself uses
@@ -48,6 +53,7 @@ function counts(overrides: Partial<DispatchCounts> = {}): DispatchCounts {
     failed: 0,
     skipped: 0,
     bounced: 0,
+    deferred: 0,
     ...overrides,
   };
 }
@@ -63,6 +69,20 @@ describe("the dispatch summary rate calculator (§9.5)", () => {
     const rates = dispatchSummaryRates(counts({ sent: 5, failed: 4, queued: 1 }));
 
     expect(rates).toEqual({ sent: 0.5, delivered: 0, bounce: 0, skip: 0 });
+  });
+
+  it("counts a deferred row in the denominator like queued and failed", () => {
+    const rates = dispatchSummaryRates(counts({ sent: 6, deferred: 4 }));
+
+    // 6 of 10, not 6 of 6: a deferred row is an attempt whose window has not
+    // opened yet, so a rate that dropped it would overstate delivery.
+    expect(rates).toEqual({ sent: 0.6, delivered: 0, bounce: 0, skip: 0 });
+  });
+
+  it("never counts a deferred row as a send", () => {
+    const rates = dispatchSummaryRates(counts({ deferred: 3 }));
+
+    expect(rates).toEqual({ sent: 0, delivered: 0, bounce: 0, skip: 0 });
   });
 
   it("never counts a skipped row as sent", () => {
